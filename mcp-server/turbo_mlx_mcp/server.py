@@ -16,6 +16,7 @@ import random
 import re
 import socket
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -47,10 +48,16 @@ class Config:
     allow_local_paths = os.environ.get("TURBO_ALLOW_LOCAL_PATHS") == "1"
     # The app's "Save memory" default: on below 64 GB.
     low_memory = os.environ.get("TURBO_LOW_MEMORY", "auto")
+    # Cleanup (0 turns each off): the model is unloaded after this many idle minutes; results, uploads
+    # and fetched pictures are deleted after this many days, the include_image previews after these minutes.
+    idle_unload_minutes = float(os.environ.get("TURBO_IDLE_UNLOAD_MINUTES", "10"))
+    keep_days = float(os.environ.get("TURBO_KEEP_DAYS", "7"))
+    preview_keep_minutes = float(os.environ.get("TURBO_PREVIEW_KEEP_MINUTES", "60"))
 
 
 cfg = Config()
-engine = EngineManager(cfg.engine)  # one engine process for every session, started on first use
+# One engine process for every session, started on first use.
+engine = EngineManager(cfg.engine, idle_unload_seconds=cfg.idle_unload_minutes * 60)
 downloader = models.Downloader()
 
 
@@ -62,7 +69,8 @@ mcp = MCPServer(
         "Local generative media on an Apple-silicon Mac (MLX). Call list_models first: a model must be downloaded "
         "(ask the user, then download_model with confirm=true) before it can generate. Jobs run one at a time on the GPU. Long jobs "
         "(video, songs, big models) may outlast the call: the tool then returns a job_id; poll get_job(job_id). "
-        "A finished generation returns just its link (get_job with details=true adds the seed, size and timings). To change an existing picture use "
+        "A finished generation returns just its link (get_job with details=true adds the seed, size and timings); results "
+        "and uploads are deleted after a few days (TURBO_KEEP_DAYS), so download what should be kept. To change an existing picture use "
         "edit_image. Input pictures may be URLs of earlier results, http(s) URLs, data: URIs or base64; a picture "
         "pasted into the chat must first be uploaded from its file: POST the bytes to /upload on this server with the "
         "same Authorization header (curl --data-binary @file.png -H 'Authorization: Bearer ...' <server>/upload), "
@@ -218,6 +226,54 @@ def _submit(m: catalog.Model, kind: str, params: dict[str, Any]) -> Job:
 
 
 PREVIEW_SIDE = 1024  # longest side of an inline preview: a JPEG of 100-250 KB, well under clients' 1 MB limit
+
+
+# What this server names the files it writes: results ("20261208-131742-<job id>.png", and the engine's
+# ".preview" files beside them), uploads ("upload-20261208-…"), fetched inputs and previews (same stems).
+# Cleanup deletes only these, so nothing else kept in the outputs folder is touched.
+OWN_FILE = re.compile(r"(?:upload-)?\d{8}-\d{6}-[0-9a-f]+\..+")
+
+
+def _expired(folder: Path, max_age: float, now: float, keep: set[Path]) -> list[Path]:
+    """The server's own files directly in `folder` last modified more than `max_age` seconds ago."""
+    found = []
+    with contextlib.suppress(FileNotFoundError):
+        for entry in os.scandir(folder):
+            if (entry.is_file(follow_symlinks=False) and OWN_FILE.fullmatch(entry.name)
+                    and now - entry.stat(follow_symlinks=False).st_mtime > max_age and Path(entry.path) not in keep):
+                found.append(Path(entry.path))
+    return found
+
+
+def clean_outputs(now: float | None = None) -> int:
+    """Deletes expired results, uploads and inputs (after `keep_days`) and previews (after `preview_keep_minutes`),
+    except the files a queued or running job reads or writes. Returns how many it deleted."""
+    now = time.time() if now is None else now
+    keep = {Path(v) for j in list(engine.jobs.values()) if j.status not in TERMINAL
+            for v in [j.params.get("output"), j.params.get("image"), *(j.params.get("images") or [])] if isinstance(v, str)}
+    doomed: list[Path] = []
+    if cfg.keep_days > 0:
+        for folder in (cfg.output_dir, cfg.output_dir / "inputs"):
+            doomed += _expired(folder, cfg.keep_days * 86400, now, keep)
+    if cfg.preview_keep_minutes > 0:
+        doomed += _expired(cfg.output_dir / "previews", cfg.preview_keep_minutes * 60, now, keep)
+    deleted = 0
+    for path in doomed:
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+            deleted += 1
+    if deleted:
+        log.info("cleanup: deleted %d expired file(s) from %s", deleted, cfg.output_dir)
+    return deleted
+
+
+def _cleanup_loop() -> None:
+    while True:
+        try:
+            clean_outputs()
+        except Exception:  # noqa: BLE001
+            log.exception("cleanup")
+        time.sleep(600)
 
 
 def _preview_jpeg(src: Path) -> bytes | None:
@@ -763,6 +819,8 @@ def main() -> None:
     else:
         log.warning("TURBO_MCP_TOKEN is not set: anyone on the network can use this server")
     log.info("MCP endpoint: %s/mcp  (results at %s/files/...)", cfg.public_url, cfg.public_url)
+    if cfg.keep_days > 0 or cfg.preview_keep_minutes > 0:
+        threading.Thread(target=_cleanup_loop, name="cleanup", daemon=True).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="info", timeout_graceful_shutdown=5)
 
 

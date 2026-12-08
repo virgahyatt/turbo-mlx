@@ -55,8 +55,12 @@ class Job:
 
 
 class EngineManager:
-    def __init__(self, binary: str, max_history: int = 200):
+    def __init__(self, binary: str, max_history: int = 200, idle_unload_seconds: float = 0):
         self.binary = binary
+        # Unload the model after this long without a job (0: never), so its memory goes back to the Mac.
+        self.idle_unload_seconds = idle_unload_seconds
+        self._last_active = time.monotonic()
+        self._model_loaded = False
         self.proc: asyncio.subprocess.Process | None = None
         self.info: dict[str, Any] | None = None
         self.jobs: dict[str, Job] = {}
@@ -73,6 +77,8 @@ class EngineManager:
     def _ensure_worker(self) -> None:
         if not self._tasks:
             self._tasks.append(asyncio.create_task(self._worker()))
+            if self.idle_unload_seconds > 0:
+                self._tasks.append(asyncio.create_task(self._unload_when_idle()))
 
     async def ensure_ready(self) -> None:
         """Starts the engine process (and the job worker) if they are not running."""
@@ -196,6 +202,22 @@ class EngineManager:
     async def unload(self) -> None:
         if self.proc and self.proc.returncode is None and self._current is None:
             await self._send({"cmd": "unload"})
+            self._model_loaded = False
+
+    def _idle(self) -> bool:
+        return self._current is None and not any(j.status == "queued" for j in self._queue._queue)  # noqa: SLF001
+
+    async def _unload_when_idle(self) -> None:
+        """Unloads the model once nothing has run for `idle_unload_seconds`."""
+        while True:
+            await asyncio.sleep(min(60, self.idle_unload_seconds))
+            idle_for = time.monotonic() - self._last_active
+            if self._model_loaded and self._idle() and idle_for >= self.idle_unload_seconds:
+                try:
+                    await self.unload()
+                    log.info("unloaded the model after %d idle minutes", round(idle_for / 60))
+                except Exception:  # noqa: BLE001
+                    log.exception("idle unload")
 
     def queue_position(self, job: Job) -> int | None:
         if job.status != "queued":
@@ -209,6 +231,7 @@ class EngineManager:
             if job.status != "queued":
                 continue
             self._current = job
+            self._model_loaded = True
             try:
                 await self._ensure_process()
                 job.status, job.started = "running", time.time()
@@ -219,6 +242,7 @@ class EngineManager:
                 await self._finish(job, "failed", error=f"{type(e).__name__}: {e}")
             finally:
                 self._current = None
+                self._last_active = time.monotonic()
 
     async def wait(self, job: Job, timeout: float, on_change=None) -> bool:
         """Waits up to `timeout` seconds for the job to end; calls on_change(job) at each update."""

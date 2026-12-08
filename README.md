@@ -56,6 +56,9 @@ Environment variables, or `KEY=value` lines in `~/.config/turbo-mlx-mcp/env`:
 | `TURBO_WAIT_SECONDS` | `600` | How long a tool call waits before returning a `job_id` to poll. |
 | `TURBO_LOW_MEMORY` | `auto` | The app's "Save memory": on below 64 GB of RAM. `1` / `0` to force. |
 | `TURBO_CACHE_LIMIT_GB` | RAM / 8 | MLX's buffer cache between allocations (16 GB on a 128 GB Mac). Uncapped, it grew to fill MLX's whole limit and stalled the GPU. |
+| `TURBO_IDLE_UNLOAD_MINUTES` | `10` | Unload the model after this long without a job, so its memory goes back to the Mac; the next job reloads it. `0`: keep it loaded. |
+| `TURBO_KEEP_DAYS` | `7` | Delete results, uploads and fetched input pictures older than this (their links stop working). Only files the server named itself are touched. `0`: keep everything. |
+| `TURBO_PREVIEW_KEEP_MINUTES` | `60` | Delete the small `include_image` previews (`previews/`) after this long; they are made again when asked for. `0`: keep them. |
 | `TURBO_ALLOW_LOCAL_PATHS` | off | `1` lets clients pass input pictures as file paths on the server. |
 | `HF_TOKEN` | none | Needed for gated models (FLUX 3 Image Klein, LTX-2.5): accept their licence on Hugging Face first. |
 
