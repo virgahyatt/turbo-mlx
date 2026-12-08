@@ -120,7 +120,7 @@ extension PreviewingFamilyModel {
 /// Loads the model a spec names, by family.
 public enum FamilyLoader {
     /// Families this engine implements, as the app names them.
-    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "seedvr2", "idol", "minimax-music3", "moss-soundeffect"]
+    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "seedvr2", "idol", "minimax-music3", "moss-soundeffect", "sdxl"]
 
     public static func load(_ spec: ModelSpec, loadTokenizer: Bool = true) throws -> FamilyModel {
         let root = URL(fileURLWithPath: spec.path)
@@ -151,6 +151,8 @@ public enum FamilyLoader {
             return try Music3Model(folder: root, loadTokenizer: loadTokenizer)
         case "moss-soundeffect":
             return try MossSoundEffectModel(folder: root, loadTokenizer: loadTokenizer)
+        case "sdxl":
+            return try SDXLModel(modelPath: root, loadTokenizer: loadTokenizer)
         case "ltx-2", "ltx-2.5":
             // LTX-2.5 packs carry their text encoder; LTX-2.3 needs the Gemma 3 folder.
             if spec.textEncoderPath == nil, !LTXVideoModel.hasOwnTextEncoder(root) { throw EngineError.missingTextEncoder(spec.family) }
@@ -162,7 +164,7 @@ public enum FamilyLoader {
 
     /// A name for the log: "flux2-klein-4b, 4-bit".
     public static func describe(_ model: FamilyModel, spec: ModelSpec) -> String {
-        let bits = model.bits.map { "\($0)-bit" } ?? (model is SeedVR2Model ? "fp16" : "bf16")
+        let bits = model.bits.map { "\($0)-bit" } ?? (model is SeedVR2Model || model is SDXLModel ? "fp16" : "bf16")
         return "\(spec.family), \(bits)"
     }
 }

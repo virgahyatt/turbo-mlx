@@ -101,6 +101,11 @@ enum Bench {
             Run(label: "1024², 8 steps", width: 1024, height: 1024, steps: 8),
             Run(label: "edit, 1024², 8 steps", width: 1024, height: 1024, steps: 8, picture: (1024, 1024), prompt: editPrompt),
         ]),
+        Entry(repo: "John6666/wai-nsfw-illustrious-sdxl-v150-sdxl", family: "sdxl", defaultSteps: 28, defaultGuidance: 6, runs: [
+            Run(label: "1024², 28 steps, CFG", width: 1024, height: 1024, steps: 28, guidance: 6),
+            Run(label: "832 × 1216, 28 steps, CFG", width: 832, height: 1216, steps: 28, guidance: 6),
+            Run(label: "1024², 28 steps, CFG", width: 1024, height: 1024, steps: 28, guidance: 6, lowRam: true),
+        ], sweeps: false),
         Entry(repo: "numz/SeedVR2_comfyUI", family: "seedvr2", defaultSteps: 1, runs: [
             Run(label: "640 × 512 → 2×", width: 1280, height: 1024, steps: 1, picture: (640, 512), upscale: 2, prompt: ""),
             Run(label: "768² → 4×", width: 3072, height: 3072, steps: 1, picture: (768, 768), upscale: 4, prompt: ""),

@@ -324,6 +324,7 @@ async def list_models(media: Annotated[Literal["image", "video", "audio", "3d"] 
             "default_steps": m.default_steps(), "step_range": m.step_range(),
             "default_guidance": m.default_guidance() if m.supports_guidance else None,
             "negative_prompt": m.supports_negative_prompt, "reference_images": m.takes_reference_image,
+            **({"default_negative_prompt": m.default_negative} if m.default_negative else {}),
             "loras": m.takes_loras, "transparent_background": m.produces_alpha,
         })
     host = engine.info or {}
@@ -461,6 +462,7 @@ async def generate_image(
             "guidance": guidance if guidance is not None and m.supports_guidance else m.default_guidance(),
             "flatten_alpha": not (transparent_background and m.produces_alpha),
         }
+        negative_prompt = negative_prompt or m.default_negative
         if negative_prompt and m.supports_negative_prompt:
             params["negative_prompt"] = negative_prompt
         if reference_images:

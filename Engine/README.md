@@ -53,6 +53,10 @@ Sources/TurboEngineCore/      protocol, mflux checkpoint loading, PNG output, th
                               ViT-H+/16, FLUX.2's VAE encoder and its posterior's sample, the
                               denoiser (learned per-token rotation), the octree and Gaussian
                               decoders, the GLB of discs
+  Families/SDXL/              Stable Diffusion XL checkpoints in diffusers' layout (Illustrious, Pony,
+                              NoobAI fine-tunes): CLIP's tokenizer from vocab.json and merges.txt, the
+                              two CLIP text encoders in float32, the UNet in float16, the VAE in
+                              float32, diffusers' Euler (ancestral) schedulers
   Families/SeedVR2/           SeedVR2 3B: the causal 3D VAE (tiled encode and decode), the
                               windowed transformer, one flow step, the wavelet and Lab color
                               correction; the picture's preparation with Pillow's bicubic
@@ -81,7 +85,8 @@ Licenses/                     the licenses of the projects the ports follow (mfl
                               SenseNova-U1, OpenMOSS's MOSS-Image pipeline, mlx-lm with
                               mlx-swift-lm for the mixture-of-experts layers and the gated delta
                               rule's kernel, Pillow for its resizes, tokenizers for the tokenizer,
-                              mlx-audio, minimax-music3-mlx and diffusers for MiniMax-Music3,
+                              diffusers and transformers for SDXL, mlx-audio, minimax-music3-mlx
+                              and diffusers for MiniMax-Music3,
                               MiniMax-Music3's own licence, OpenMOSS's MOSS-TTS and ftfy for
                               MOSS-SoundEffect), which the app's acknowledgements reproduce
 ```
@@ -114,6 +119,7 @@ names its tensors instead, and only the VAE's convolutions are transposed on loa
 | Idol (3D object) | none: the picture, cut out by BiRefNet (unless it has an alpha), cropped around the object (1.2 × its box for a render, 1.7 for a photo) to 1024 on black; its DINOv3 ViT-H+/16 tokens (bf16, the affine final norm then a plain LayerNorm) and a sample of the FLUX.2 VAE's posterior, patchified and normalized, 4,101 tokens each | a rectified-flow transformer over the object's 8,192 × 16 latent and a camera token: the latent refined by two time-modulated blocks, the picture by two plain ones (once per guidance branch), then 24 joint blocks; each block's rotation learned per token (RePo); 8-bit linears, float16 stream, float32 norms and heads; 50 Euler steps on a grid shifted by 3 | an octree descent (eight levels, systematic resampling) places an anchor per 32 Gaussians, a cross-attending decoder turns each into 32; written as a GLB of discs, turned so the picture's view faces +Z | CFG 3 against zeroed picture tokens, the unconditional pass with them collapsed to two weighted keys |
 | MiniMax-Music3 (song) | the description cleaned and the lyrics normalized as the official integration does (code point for code point), between the checkpoint's special tokens, at most 5,000; the unconditional prompt the same with every token but the first and last two replaced by the guidance token | a hierarchical autoregressive stage: Qwen3-8B (36 layers of 4096, 8-bit, its own 200k vocabulary and head) draws each frame's semantic code (25 a second) and a 4-layer depth decoder its seven residual codes, both with guidance 1.5 and top-50 sampling from mlx-audio's keys; each frame's hidden states (the global model's and the depth decoder's seven) mixed by learned weights into the condition; then a 36-layer 1D flow transformer (2048 wide, partial rotary, 8-bit) on windows of 200 frames every 100, 30 Euler steps each, the overlap pulled toward the previous window's | DAC-style vocoder (snake activations, ×512) to 44.1 kHz stereo, the middle of each window kept; a WAV | CFG 1.5 (language models), 1.7 (flow, against a zero condition) |
 | MOSS-SoundEffect v2.0 (sound effect) | the prompt stripped with " duration: {s:.1f}s" appended, cleaned as `WanPrompter` does (ftfy's fixes without its mojibake repair, HTML references, Python's strip, runs of whitespace made one space), Qwen3's tokens with no special ones, at most 512; Qwen3-1.7B's last hidden state after its final norm (bf16), zeros past the prompt up to 512 | Wan 2.1's 1.3B DiT (30 blocks of 1536, 12 heads) over 1500 latent frames, always 30 s whatever the length: 1-D rotary on interleaved pairs, q and k RMS-normed over the whole width, unmasked cross-attention to the 512 text states through a GELU projection; bf16 projections with the norms, modulation and residual stream in float32, as the reference's autocast; 100 Euler steps on a shift-5 schedule | the continuous DAC VAE's decoder (snake activations, ×960 in five transposed convolutions, 2048 → 64 channels) in float32 to 48 kHz mono, only the latents the kept seconds need (16 frames of margin); a WAV | CFG 4 against the negative prompt, by default empty (all-zero states) |
+| Stable Diffusion XL (WAI-NSFW-Illustrious v15) | CLIP ViT-L and OpenCLIP bigG in float32, the second-to-last state of each side by side (2048) and bigG's projected pooled state; prompts past 75 tokens read in windows of 75 (A1111's and ComfyUI's way, where diffusers truncates), the shorter of a prompt and its negative padded with empty windows | diffusers' `UNet2DConditionModel` (320/640/1280, transformers of depth 1/2/10 with GEGLU, size and crop micro-conditioning), float16 with the norms in float32; ε-prediction, the checkpoint's scheduler (Euler ancestral, leading spacing) | the 4-channel `AutoencoderKL` decoder in float32 (the stock SDXL VAE overflows in float16), tiles with Save memory | CFG against the negative prompt, all zeros when there is none (`force_zeros_for_empty_prompt`) |
 | SeedVR2 3B (upscaler) | none: a fixed 58 × 5120 embedding | 32 blocks of 2560 (10 with separate video and text weights, then shared), the video's 2 × 2 patches attending in windows (shifted every other block) with the whole text, rotary frequencies read from the checkpoint, float16 weights and float32 activations; input: noise, the picture's latent and a mask of ones; one Euler step from t = 1000 | causal 3D VAE, 16 channels, encode and decode in 512-pixel tiles; then the picture's low frequencies under the result's detail (five-level wavelet) and its Lab a/b (and 20% of L) histograms | none |
 
 Every family keeps a prompt cache and encodes the queued prompts while its text encoder is
@@ -502,6 +508,31 @@ October 2026, 512 × 512, 50 steps, guidance 3: the tokens identical; the image 
 reference's in bf16, 30.4 dB in 8 bits; from the reference's own prompt states 43 dB, and its
 latents decoded here 52 dB from its float32 decode. Both bf16 encoders sit 1.2% (RMS) from the
 float32 one, which is what moves the prompt's states 1.6% apart.
+
+## Checking SDXL against diffusers
+
+SDXL's reference is diffusers' own `StableDiffusionXLPipeline` (diffusers 0.38, transformers 5.17,
+torch 2.14), in float32 on the CPU, on the real checkpoint: `Reference/sdxl_reference.py` records
+both tokenizers' ids on a corpus (punctuation, accents, CJK, emoji, a literal `<|endoftext|>`, an
+over-long prompt), the prompt's and negative's embeddings, the schedules for 8, 28 and 30 steps,
+one UNet pass over guidance's batch, every step of an 8-step plain-Euler loop at guidance 6 and the
+VAE's decode. `verify` loads the UNet in float32 for the checks that decide, then in float16 (the
+engine's default) for show.
+
+```bash
+uv venv build/sdxl-venv && VIRTUAL_ENV=build/sdxl-venv uv pip install torch==2.14.0 transformers==5.17.0 diffusers==0.38.0 safetensors pillow accelerate
+build/sdxl-venv/bin/python -I Engine/Reference/sdxl_reference.py <snapshot> build/fixtures/sdxl
+MLX_ENABLE_TF32=0 build/bin/turbo-engine verify build/fixtures/sdxl
+```
+
+On M5 and later GPUs MLX runs float32 matrix products in TF32 (about 1e-3 apart) unless
+`MLX_ENABLE_TF32=0`; earlier GPUs (the Studio's M4 Max) have no such path. On 8 December 2026, with
+WAI-NSFW-Illustrious v15 at 512 × 512: both tokenizers identical on the corpus; the embeddings,
+the UNet pass, each teacher-forced step and the decode within 1e-5 of the reference's scale; the
+free-running loop (which multiplies any rounding: 1e-5 a step is 1% RMS after eight at guidance 6)
+49.9 dB from the reference's image. In float16 each step sits 0.3–1.7% (RMS) from float32 on an M6
+(diffusers' own float16 on MPS: 0.1–0.4%), and a 28-step image is visually the same as float32's
+at twice the speed (1.95 s a step at 832 × 1216 on the M6, against 4.2).
 
 ## Checking Idol against idol-sdk
 

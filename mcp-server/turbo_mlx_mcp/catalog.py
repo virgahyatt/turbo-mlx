@@ -35,6 +35,9 @@ class Model:
     variant: str | None = None
     quantize: int | None = None
     tags: tuple[str, ...] = field(default_factory=tuple)
+    # What guidance steers away from when the caller gives no negative prompt (the checkpoint's
+    # recommended one); None: the family's own (nothing, or zeros).
+    default_negative: str | None = None
 
     # ---- family traits (ModelFamily in the app) ----
     @property
@@ -81,11 +84,11 @@ class Model:
     def size_multiple(self) -> int:
         if self.is_ltx:
             return 64
-        return 32 if self.family == "sensenova" else 16
+        return 32 if self.family in ("sensenova", "sdxl") else 16
 
     @property
     def supports_guidance(self) -> bool:
-        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "moss-soundeffect"):
+        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "moss-soundeffect", "sdxl"):
             return True
         if self.family in ("flux2-klein", "flux3-klein"):
             return self.is_klein_base
@@ -106,7 +109,7 @@ class Model:
             "ming": 12, "z-image-turbo": 9, "flux2-klein": 50 if self.is_klein_base else 4,
             "flux3-klein": 50 if self.is_klein_base else 16, "moss-image": 50, "qwen-image": 20,
             "qwen-image-edit": 20, "sensenova": 8, "ltx-2": 8, "ltx-2.5": 8, "seedvr2": 1, "idol": 50,
-            "minimax-music3": 30, "moss-soundeffect": 100,
+            "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28,
         }[self.family]
 
     def step_range(self, quality: bool = False) -> tuple[int, int]:
@@ -117,7 +120,7 @@ class Model:
             "flux3-klein": (10, 60) if self.is_klein_base else (4, 32), "moss-image": (10, 60),
             "qwen-image": (10, 50), "qwen-image-edit": (10, 50), "sensenova": (4, 16), "ltx-2": (4, 8),
             "ltx-2.5": (4, 8), "seedvr2": (1, 1), "idol": (10, 100), "minimax-music3": (8, 30),
-            "moss-soundeffect": (10, 200),
+            "moss-soundeffect": (10, 200), "sdxl": (10, 60),
         }[self.family]
 
     def default_guidance(self, quality: bool = False) -> float:
@@ -127,6 +130,8 @@ class Model:
             return 3.5 if self.is_klein_base else 1.0
         if self.family in ("moss-image", "idol"):
             return 3.0
+        if self.family == "sdxl":
+            return 6.0
         if self.family in ("qwen-image", "qwen-image-edit", "moss-soundeffect") or self.is_klein_base:
             return 4.0
         return 1.0
@@ -141,6 +146,8 @@ class Model:
             return ["transformer", "text_encoder", "vae"]
         if f == "moss-soundeffect":
             return ["text_encoder"]
+        if f == "sdxl":
+            return ["unet", "text_encoder", "text_encoder_2", "vae"]
         return []
 
     @property
@@ -181,6 +188,8 @@ class Model:
         if f == "minimax-music3":
             return ["LICENSE", "README.md", "config.json", "model.safetensors.index.json", "model-*.safetensors",
                     "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"]
+        if f == "sdxl":
+            return weights + ["tokenizer/*", "tokenizer_2/*", "scheduler/*.json", "model_index.json", "README.md"]
         if f == "moss-soundeffect":
             return weights + ["README.md", "model_index.json", "mlx/*.safetensors", "transformer/config.json",
                               "vae/config.json", "scheduler/*.json", "tokenizer/*"]
@@ -277,6 +286,14 @@ CATALOG: list[Model] = [
        detail="MiniMax's music model, 8-bit version, closer to the original.",
        repo="mlx-community/MiniMax-Music3-8bit", revision="10aa4ca578d04c6f5256c1bc22fc8405a09602b5",
        size_gb=14.2, memory_gb=24, license="MiniMax-Music3 Community License"),
+    # Last among the image models, so a request that names no model never lands on it.
+    _m(id="wai-illustrious-sdxl", name="WAI-NSFW-Illustrious SDXL v15", family="sdxl",
+       detail="WAI0731's Illustrious XL fine-tune (SDXL): anime and illustration, including explicit adult content. "
+              "Prompt in Danbooru-style tags starting with \"masterpiece, best quality, amazing quality\"; "
+              "832x1216 or 1024x1024, 28 steps, CFG 6. Not for photos or text in the image.",
+       repo="John6666/wai-nsfw-illustrious-sdxl-v150-sdxl", revision="dd4893626fc4d5559300c43a67b8ebe3375c469d",
+       size_gb=6.9, memory_gb=24, license="FAIPL-1.0-SD", tags=("nsfw",),
+       default_negative="bad quality, worst quality, worst detail, sketch, censor"),
     _m(id="moss-soundeffect", name="MOSS-SoundEffect", family="moss-soundeffect",
        detail="OpenMOSS's sound-effect model: a description becomes up to 30 s of sound. No music or speech.",
        repo="mlx-community/MOSS-SoundEffect-v2.0-bf16", revision="71a08a420dcac61b73fc1f721d56ac41078973bf",

@@ -148,6 +148,7 @@ The catalog in `mcp-server/turbo_mlx_mcp/catalog.py` is the app's, with the same
 | `moss-image` / `moss-image-base` | image (slow) | 27 GB | 16 GB |
 | `qwen-image-2512` | image | 28 GB | 32 GB |
 | `qwen-image-edit-2511` | edits | 29 GB | 32 GB |
+| `wai-illustrious-sdxl` | anime/illustration, adult content (SDXL) | 6.9 GB | 24 GB |
 | `ltx-2.3-q4` / `-q8` | video with sound | 28 / 38 GB | 32 / 64 GB |
 | `ltx-2.5-q4` (gated) | video with sound | 29 GB | 32 GB |
 | `seedvr2-3b` | upscaling | 7.3 GB | 16 GB |
