@@ -145,7 +145,7 @@ The catalog in `mcp-server/turbo_mlx_mcp/catalog.py` is the app's, with the same
 | `ming-image` | image (transparent background) | 19 GB | 24 GB |
 | `flux3-klein` (gated) | image, edits | 20 GB | 16 GB |
 | `sensenova-u1.5` | image, edits | 12 GB | 16 GB |
-| `moss-image` | image (slow) | 27 GB | 16 GB |
+| `moss-image` / `moss-image-base` | image (slow) | 27 GB | 16 GB |
 | `qwen-image-2512` | image | 28 GB | 32 GB |
 | `qwen-image-edit-2511` | edits | 29 GB | 32 GB |
 | `ltx-2.3-q4` / `-q8` | video with sound | 28 / 38 GB | 32 / 64 GB |
