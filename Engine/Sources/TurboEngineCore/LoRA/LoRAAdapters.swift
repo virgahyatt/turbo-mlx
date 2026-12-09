@@ -52,15 +52,25 @@ public final class LoRAAdapters {
     }
 
     public let table: LoRAMapping.Table
+    /// The other names a layer of the module goes by in LoRA files (SDXL's: the original LDM
+    /// layout's, Kohya's underscored ones, diffusers' and PEFT's with their component's prefix),
+    /// from its path in the module; looked up after the table's rows.
+    public let aliases: ((String) -> [String])?
+    /// Whether the adapters are cast to the precision of the layer they go on (a float16 model's
+    /// activations stay float16 then, where a float32 or bfloat16 file would promote them); off,
+    /// they keep the file's, as mflux keeps them.
+    public let matchesLayerPrecision: Bool
     /// What the model carries (on `module`, or as soon as the family loads it), in order.
     public private(set) var specs: [LoRASpec] = []
     /// The module they are on.
     private weak var module: Module?
     /// The layers replaced, by path, as they were.
-    private var originals: [String: Linear] = [:]
+    private var originals: [String: Module] = [:]
 
-    public init(table: LoRAMapping.Table) {
+    public init(table: LoRAMapping.Table, aliases: ((String) -> [String])? = nil, matchesLayerPrecision: Bool = false) {
         self.table = table
+        self.aliases = aliases
+        self.matchesLayerPrecision = matchesLayerPrecision
     }
 
     /// Puts exactly `specs` on `module` (none: the model as it is; a nil module gets them when it is
@@ -94,25 +104,37 @@ public final class LoRAAdapters {
     private func apply(_ specs: [LoRASpec], to module: Module) throws -> [String] {
         let mapping = LoRAMapping(table)
         let leaves = module.leafModules().flattened()
-        var linears: [String: Linear] = [:]
-        for (path, layer) in leaves {
-            if let linear = layer as? Linear { linears[path] = linear }
+        var layers: [String: Module] = [:]
+        for (path, layer) in leaves where layer is Linear || layer is Conv2d {
+            layers[path] = layer
+        }
+        var aliasTargets: [String: String] = [:]
+        if let aliases {
+            for path in layers.keys.sorted() {
+                for alias in aliases(path) where aliasTargets[alias] == nil { aliasTargets[alias] = path }
+            }
         }
         var deltas: [String: [LoRADelta]] = [:]
         var log: [String] = []
         for spec in specs {
-            let (adapters, line) = try Self.adapters(spec, mapping: mapping, linears: linears, modelName: table.rawValue)
+            let (adapters, line) = try Self.adapters(spec, mapping: mapping, layers: layers, aliases: aliasTargets,
+                                                     matchPrecision: matchesLayerPrecision, modelName: table.rawValue)
             for (path, delta) in adapters { deltas[path, default: []].append(delta) }
             log.append(line)
         }
         eval(deltas.values.flatMap { $0.flatMap { [$0.down, $0.up] } })
 
         var replacements: [(String, Module)] = []
-        var replaced: [String: Linear] = [:]
+        var replaced: [String: Module] = [:]
         for (path, list) in deltas {
-            guard let base = linears[path] else { continue }
-            replaced[path] = base
-            replacements.append((path, LoRALinear(base: base, deltas: list)))
+            if let base = layers[path] as? Linear {
+                replacements.append((path, LoRALinear(base: base, deltas: list)))
+            } else if let base = layers[path] as? Conv2d {
+                replacements.append((path, LoRAConv2d(base: base, deltas: list)))
+            } else {
+                continue
+            }
+            replaced[path] = layers[path]
         }
         try Self.update(module, with: replacements, leaves: leaves)
         self.module = module
@@ -127,7 +149,7 @@ public final class LoRAAdapters {
             module = nil
         }
         guard let module, !originals.isEmpty else { return }
-        try? Self.update(module, with: originals.map { ($0.key, $0.value as Module) }, leaves: module.leafModules().flattened())
+        try? Self.update(module, with: originals.map { ($0.key, $0.value) }, leaves: module.leafModules().flattened())
     }
 
     private static func update(_ module: Module, with replacements: [(String, Module)], leaves: [(String, Module)]) throws {
@@ -140,7 +162,8 @@ public final class LoRAAdapters {
 
     /// A file's adapters by the path of the layer each goes on, checked against those layers.
     static func adapters(
-        _ spec: LoRASpec, mapping: LoRAMapping, linears: [String: Linear], modelName: String
+        _ spec: LoRASpec, mapping: LoRAMapping, layers: [String: Module], aliases: [String: String] = [:],
+        matchPrecision: Bool = false, modelName: String
     ) throws -> (adapters: [String: LoRADelta], log: String) {
         let name = URL(fileURLWithPath: spec.path).lastPathComponent
         let arrays: [String: MLXArray]
@@ -156,8 +179,8 @@ public final class LoRAAdapters {
             throw LoRAError.unsupported(name, "DoRA")
         }
 
-        // The model's own linear paths with underscores, for the Kohya keys no row names.
-        let underscoredLinears = Dictionary(linears.keys.map { (LoRAMapping.underscoredForm($0), $0) }, uniquingKeysWith: { a, _ in a })
+        // The model's own layer paths with underscores, for the Kohya keys no row names.
+        let underscoredLayers = Dictionary(layers.keys.map { (LoRAMapping.underscoredForm($0), $0) }, uniquingKeysWith: { a, _ in a })
         struct Parts {
             var down: MLXArray?
             var up: MLXArray?
@@ -173,10 +196,14 @@ public final class LoRAAdapters {
             }
             let path = mapping.renamed(parsed)
             var targets = mapping.targets(of: path)
+            if targets.isEmpty, let own = aliases[path] {
+                // A layer under another of its names (the family's aliases).
+                targets = [(own, .none)]
+            }
             if targets.isEmpty {
                 // A layer named as the model names it.
                 let underscored = LoRAMapping.underscoredPrefixes.first { path.hasPrefix($0) }
-                let own = underscored.map { underscoredLinears[String(path.dropFirst($0.count))] } ?? (linears[path] != nil ? path : nil)
+                let own = underscored.map { underscoredLayers[String(path.dropFirst($0.count))] } ?? (layers[path] != nil ? path : nil)
                 if let own { targets = [(own, .none)] }
             }
             guard !targets.isEmpty else {
@@ -203,11 +230,46 @@ public final class LoRAAdapters {
         var adapters: [String: LoRADelta] = [:]
         var failures: [String] = []
         for (path, part) in parts.sorted(by: { $0.key < $1.key }) {
-            guard let linear = linears[path] else {
+            guard let layer = layers[path] else {
                 failures.append("no \(path)")
                 continue
             }
-            guard let down = part.down, var up = part.up, down.ndim == 2, up.ndim == 2 else {
+            guard var down = part.down, var up = part.up else {
+                failures.append("\(path) lacks a matrix")
+                continue
+            }
+            if let conv = layer as? Conv2d {
+                // LoCon (Kohya, LyCORIS): down [rank, in, kh, kw] is a convolution of the layer's
+                // kernel, up [out, rank, 1, 1] a pointwise one; a down of [rank, in] is a 1 × 1 kernel.
+                let (outputs, kh, kw, inputs) = (conv.weight.shape[0], conv.weight.shape[1], conv.weight.shape[2],
+                                                 conv.weight.shape[3])
+                if down.ndim == 2 { down = down.reshaped([down.shape[0], down.shape[1], 1, 1]) }
+                if up.ndim == 4, up.shape[2] == 1, up.shape[3] == 1 { up = up.reshaped([up.shape[0], up.shape[1]]) }
+                let rank = down.shape[0]
+                guard conv.groups == 1, down.ndim == 4, up.ndim == 2, down.shape[1] == inputs, down.shape[2] == kh,
+                      down.shape[3] == kw, up.shape[0] == outputs, up.shape[1] == rank else {
+                    failures.append("\(path): \(outputs) × \(inputs) × \(kh) × \(kw), the LoRA's \(up.shape[0]) × \(down.shape.dropFirst().map(String.init).joined(separator: " × "))")
+                    continue
+                }
+                if let alpha = part.alpha { up = up * (alpha / Float(rank)) }
+                // Channels-last as the layer's own kernel: [rank, kh, kw, in]; up as a matrix [rank, out].
+                down = down.transposed(0, 2, 3, 1)
+                up = up.T
+                if matchPrecision, conv.weight.dtype.isFloatingPoint {
+                    down = down.asType(conv.weight.dtype)
+                    up = up.asType(conv.weight.dtype)
+                }
+                adapters[path] = LoRADelta(down: down, up: up, scale: Float(spec.scale))
+                continue
+            }
+            guard let linear = layer as? Linear else {
+                failures.append("\(path) is not a linear or convolutional layer")
+                continue
+            }
+            // A 1 × 1 convolution's matrices for a linear layer (SD's proj_in / proj_out in some files).
+            if down.ndim == 4, down.shape[2] == 1, down.shape[3] == 1 { down = down.reshaped([down.shape[0], down.shape[1]]) }
+            if up.ndim == 4, up.shape[2] == 1, up.shape[3] == 1 { up = up.reshaped([up.shape[0], up.shape[1]]) }
+            guard down.ndim == 2, up.ndim == 2 else {
                 failures.append("\(path) lacks a matrix")
                 continue
             }
@@ -226,7 +288,12 @@ public final class LoRAAdapters {
                 continue
             }
             if let alpha = part.alpha { up = up * (alpha / Float(rank)) }
-            adapters[path] = LoRADelta(down: down.T, up: up.T, scale: Float(spec.scale))
+            var (downT, upT) = (down.T, up.T)
+            if matchPrecision, linear.weight.dtype.isFloatingPoint {
+                downT = downT.asType(linear.weight.dtype)
+                upT = upT.asType(linear.weight.dtype)
+            }
+            adapters[path] = LoRADelta(down: downT, up: upT, scale: Float(spec.scale))
         }
         if !failures.isEmpty {
             throw LoRAError.doesNotFit(name, modelName, failures.count, parts.count, Array(failures.prefix(3)))
@@ -240,7 +307,8 @@ public final class LoRAAdapters {
 }
 
 /// One adapter on a layer: `down` [in, rank] and `up` [rank, out] as mflux keeps them (the file's
-/// matrices transposed, alpha folded into `up`), in the file's precision.
+/// matrices transposed, alpha folded into `up`), in the file's precision unless the family asks for
+/// its layers'; on a convolution, `down` is a kernel [rank, kh, kw, in] and `up` [rank, out].
 struct LoRADelta {
     let down: MLXArray
     let up: MLXArray
@@ -283,5 +351,46 @@ final class LoRALinear: Linear {
             sum = sum + delta.scale * matmul(matmul(x, delta.down), delta.up)
         }
         return output + sum
+    }
+}
+
+/// A convolution with LoCon adapters: its own output plus `scale · conv(x, down)·up` for each, the
+/// down kernel run with the layer's stride, padding and dilation. A subclass of `Conv2d` so it fits
+/// the slots the model declares; its own kernel is the layer's (shared, not copied), with the layer
+/// it wraps kept out of the module tree.
+final class LoRAConv2d: Conv2d {
+    private final class Wrapped {
+        let base: Conv2d
+        let deltas: [LoRADelta]
+
+        init(base: Conv2d, deltas: [LoRADelta]) {
+            self.base = base
+            self.deltas = deltas
+        }
+    }
+
+    private let wrapped: Wrapped
+
+    init(base: Conv2d, deltas: [LoRADelta]) {
+        wrapped = Wrapped(base: base, deltas: deltas)
+        // Conv2d has no initializer from weights: a one-element kernel with the layer's geometry,
+        // then the layer's own arrays in its place (nothing is allocated or copied).
+        super.init(inputChannels: base.groups, outputChannels: base.groups, kernelSize: 1,
+                   stride: .init(base.stride), padding: .init(base.padding), dilation: .init(base.dilation),
+                   groups: base.groups, bias: base.bias != nil)
+        weight._updateInternal(base.weight)
+        if let bias, let baseBias = base.bias { bias._updateInternal(baseBias) }
+        freeze()
+    }
+
+    override func callAsFunction(_ x: MLXArray) -> MLXArray {
+        let base = wrapped.base
+        var output = base(x)
+        for delta in wrapped.deltas {
+            let low = conv2d(x, delta.down, stride: .init(base.stride), padding: .init(base.padding),
+                             dilation: .init(base.dilation))
+            output = output + delta.scale * matmul(low, delta.up)
+        }
+        return output
     }
 }

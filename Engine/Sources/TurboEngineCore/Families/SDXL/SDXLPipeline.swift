@@ -6,8 +6,8 @@ import MLXNN
 /// fine-tunes): the two CLIP encoders, the UNet and the VAE, sampled as diffusers'
 /// `StableDiffusionXLPipeline` samples them with the checkpoint's Euler scheduler. Prompts longer
 /// than CLIP's 75 tokens are read in windows of 75, as A1111 and ComfyUI read them, where diffusers
-/// would truncate.
-public final class SDXLModel: PreviewingFamilyModel {
+/// would truncate. LoRAs go on the UNet and both encoders (`SDXLLoRANames` reads their spellings).
+public final class SDXLModel: PreviewingFamilyModel, LoRAAdaptable {
     public let modelPath: URL
     public let unet: SDXLUNet
     public let textEncoder: CLIPTextEncoder
@@ -34,6 +34,13 @@ public final class SDXLModel: PreviewingFamilyModel {
     private var promptCache: [String: Conditioning] = [:]
     /// The empty prompt's window, which pads the shorter of a prompt and its negative.
     private var emptyWindow: MLXArray?
+    /// The LoRAs the cached conditionings were encoded with: a LoRA on the encoders changes them.
+    private var promptCacheLoRAs: [LoRASpec] = []
+
+    public let loras: LoRAAdapters
+    /// The UNet and the encoders under one root; always loaded.
+    private let loraTarget: SDXLLoRATarget
+    public var adaptedModule: Module? { loraTarget }
 
     /// `unetPrecision`: float16 (diffusers' own for SDXL, and twice as fast) or float32.
     public init(modelPath: URL, loadTokenizer: Bool = true, unetPrecision: DType = .float16) throws {
@@ -43,6 +50,9 @@ public final class SDXLModel: PreviewingFamilyModel {
         textEncoder2 = CLIPTextEncoder(config: try CLIPTextConfig.read(modelPath.appending(path: "text_encoder_2/config.json"), projected: true))
         vae = try SDXLVAE.read(modelPath.appending(path: "vae/config.json"))
         scheduleConfig = SDXLSchedule.Config.read(modelPath.appending(path: "scheduler/scheduler_config.json"))
+        // In the layers' precision: a float32 file would otherwise turn the float16 UNet's activations to float32.
+        loras = LoRAAdapters(table: .sdxl, aliases: SDXLLoRANames.aliases(config: unet.config), matchesLayerPrecision: true)
+        loraTarget = SDXLLoRATarget(unet: unet, textEncoder: textEncoder, textEncoder2: textEncoder2)
 
         var checkpoint = Checkpoint(root: modelPath)
         try WeightLoading.apply(SDXLUNet.keys(try checkpoint.loadComponent("unet"), dtype: unetPrecision), to: unet)
@@ -55,7 +65,17 @@ public final class SDXLModel: PreviewingFamilyModel {
         }
     }
 
-    public func isCached(_ prompt: String) -> Bool { promptCache[prompt] != nil }
+    public func isCached(_ prompt: String) -> Bool {
+        forgetPromptsIfLoRAsChanged()
+        return promptCache[prompt] != nil
+    }
+
+    private func forgetPromptsIfLoRAsChanged() {
+        guard loras.specs != promptCacheLoRAs else { return }
+        promptCache = [:]
+        emptyWindow = nil
+        promptCacheLoRAs = loras.specs
+    }
 
     public func encode(_ prompt: String) throws { _ = try conditioning(prompt) }
 
@@ -71,6 +91,7 @@ public final class SDXLModel: PreviewingFamilyModel {
     /// A prompt's conditioning (once; later calls read the cache).
     @discardableResult
     public func conditioning(_ prompt: String) throws -> Conditioning {
+        forgetPromptsIfLoRAsChanged()
         if let cached = promptCache[prompt] { return cached }
         guard let tokenizer, let tokenizer2 else { throw PromptError.noTokenizer(modelPath) }
         let windows1 = tokenizer.windows(prompt)
@@ -98,6 +119,7 @@ public final class SDXLModel: PreviewingFamilyModel {
 
     /// The empty prompt's window, for padding a shorter conditioning to the longer one's windows.
     private func emptyContext() throws -> MLXArray {
+        forgetPromptsIfLoRAsChanged()
         if let emptyWindow { return emptyWindow }
         guard let tokenizer, let tokenizer2 else { throw PromptError.noTokenizer(modelPath) }
         let (context, _) = encode(ids: tokenizer.window([]), ids2: tokenizer2.window([]))

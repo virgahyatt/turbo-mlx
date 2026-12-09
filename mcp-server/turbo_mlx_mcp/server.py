@@ -30,7 +30,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import catalog, models
+from . import catalog, loras as lora_store, models
 from .engine import TERMINAL, EngineManager, Job
 
 log = logging.getLogger("turbo-mlx-mcp")
@@ -75,7 +75,9 @@ mcp = MCPServer(
         "edit_image. Input pictures may be URLs of earlier results or http(s) URLs. A local file, or a picture "
         "pasted into the chat, must first be uploaded from its file with this server's upload.sh script "
         "(./upload.sh picture.jpg prints the link to pass, and the picture's width x height; get the script once "
-        "with: curl -so upload.sh <server>/upload.sh && chmod +x upload.sh). Never send pictures as base64."
+        "with: curl -so upload.sh <server>/upload.sh && chmod +x upload.sh). Never send pictures as base64. "
+        "LoRAs: models with loras=true in list_models take `loras` [{\"name\": ..., \"scale\": 0.8}] naming files "
+        "from list_loras; put one on the server with ./upload.sh file.safetensors, or download_lora(url)."
     ),
 )
 
@@ -204,6 +206,32 @@ def _guess_ext(data: bytes) -> str:
     if data[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1"):
         return ".heic"
     return ".png"
+
+
+def _lora_params(given: list[dict[str, Any] | str] | None, m: catalog.Model) -> list[dict[str, Any]]:
+    """The engine's `loras` for a request: each stored LoRA's path and strength."""
+    if not given:
+        return []
+    if not m.takes_loras:
+        able = ", ".join(x.id for x in catalog.CATALOG if x.takes_loras and models.is_installed(x)) or "none downloaded"
+        raise ValueError(f"{m.id} does not take LoRAs (models that do: {able})")
+    specs = []
+    for item in given:
+        if isinstance(item, str):
+            item = {"name": item}
+        ref = item.get("name") or item.get("file") or item.get("path")
+        if not ref:
+            raise ValueError('each LoRA needs a "name" (see list_loras)')
+        scale = float(item.get("scale", item.get("strength", item.get("weight", 1.0))))
+        if not -4 <= scale <= 4:
+            raise ValueError("a LoRA's scale is usually 0.5-1 (at most 4)")
+        p = Path(str(ref)).expanduser()
+        if p.is_absolute() and cfg.allow_local_paths and p.is_file():
+            path = p
+        else:
+            path = lora_store.find(str(ref))
+        specs.append({"path": str(path), "scale": scale})
+    return specs
 
 
 def _model_spec(m: catalog.Model) -> dict[str, Any]:
@@ -361,6 +389,10 @@ WaitArg = Annotated[float | None, Field(description="Seconds to wait for the res
 IncludeImageArg = Annotated[bool, Field(description="Also return a small preview of the result inline (a JPEG, at most "
                                                    f"{PREVIEW_SIDE} px; a video's first frame). Default: the link only.")]
 SeedArg = Annotated[int | None, Field(description="Random seed; omit for a random one.", ge=0)]
+LoraArg = Annotated[list[dict[str, Any] | str] | None, Field(description=(
+    'LoRAs to apply, e.g. [{"name": "my-style", "scale": 0.8}] (scale 1 = as trained; 0.5-1 is usual). '
+    "Names come from list_loras; a LoRA must be trained for the model's family (see list_loras' trained_for). "
+    "Get one onto the server with ./upload.sh file.safetensors or download_lora."))]
 ImageRef = Annotated[str, Field(description="Usually the URL (or file name) of an earlier result or upload from this server, used in place: never download and re-upload it. Also any http(s) URL, a data: URI or base64.")]
 
 
@@ -506,7 +538,7 @@ async def generate_image(
     reference_images: Annotated[list[str] | None, Field(description="Pictures to edit / take from (FLUX.2 Klein, FLUX 3, "
                                                                     "Qwen-Image Edit, SenseNova): the URL (or file name) of an earlier result or upload from this server, used in place: never download and re-upload it; or other URLs.")] = None,
     transparent_background: Annotated[bool, Field(description="Ming-Image only: keep the alpha channel.")] = False,
-    loras: Annotated[list[dict] | None, Field(description='[{"path": "/abs/path/on/server.safetensors", "scale": 1.0}]')] = None,
+    loras: LoraArg = None,
     seed: SeedArg = None,
     wait_seconds: WaitArg = None,
     include_image: IncludeImageArg = False,
@@ -533,9 +565,7 @@ async def generate_image(
         elif m.requires_reference_image:
             raise ValueError(f"{m.id} needs reference_images")
         if loras:
-            if not m.takes_loras:
-                raise ValueError(f"{m.id} does not take LoRAs")
-            params["loras"] = [{"path": str(Path(lo["path"]).expanduser()), "scale": float(lo.get("scale", 1))} for lo in loras]
+            params["loras"] = _lora_params(loras, m)
     except (ValueError, KeyError, OSError) as e:
         return _error(str(e))
     return await _run(_submit(m, "image", params), ctx, wait_seconds, include_image=include_image)
@@ -552,6 +582,7 @@ async def edit_image(
     height: Annotated[int | None, Field(ge=256, le=4096, description="Default 1024.")] = None,
     extra_images: Annotated[list[str] | None, Field(description="More reference pictures, for models that read several.")] = None,
     steps: Annotated[int | None, Field(description="Default: the model's own.")] = None,
+    loras: LoraArg = None,
     seed: SeedArg = None,
     wait_seconds: WaitArg = None,
     include_image: IncludeImageArg = False,
@@ -562,7 +593,7 @@ async def edit_image(
     it prints to keep the aspect ratio. Don't send base64."""
     return await generate_image(
         prompt=instruction, ctx=ctx, model=model, width=width or 1024, height=height or 1024, steps=steps,
-        reference_images=[image] + (extra_images or []), seed=seed, wait_seconds=wait_seconds,
+        reference_images=[image] + (extra_images or []), loras=loras, seed=seed, wait_seconds=wait_seconds,
         include_image=include_image,
     )
 
@@ -583,6 +614,7 @@ async def generate_video(
     steps: Annotated[int | None, Field(description="First-stage steps; default 8 (30 with quality).")] = None,
     guidance: Annotated[float | None, Field(description="With quality only: video CFG (default 3).")] = None,
     negative_prompt: Annotated[str | None, Field(description="With quality only.")] = None,
+    loras: LoraArg = None,
     seed: SeedArg = None,
     wait_seconds: WaitArg = None,
     include_image: IncludeImageArg = False,
@@ -607,6 +639,8 @@ async def generate_video(
             params["image"] = _input_image(first_frame)
         if last_frame:
             params["last_image"] = _input_image(last_frame)
+        if loras:
+            params["loras"] = _lora_params(loras, m)
     except (ValueError, KeyError, OSError) as e:
         return _error(str(e))
     return await _run(_submit(m, "video", params), ctx, wait_seconds, include_image=include_image)
@@ -702,6 +736,59 @@ async def image_to_3d(
     except (ValueError, KeyError, OSError) as e:
         return _error(str(e))
     return await _run(_submit(m, "3d", params), ctx, wait_seconds)
+
+
+# ---------------------------------------------------------------- tools: LoRAs
+
+@mcp.tool()
+async def list_loras() -> CallToolResult:
+    """The LoRA files on the server: name (to pass in a generation's `loras`), size, what each was trained for
+    (sdxl, flux, ...: use it with a model of that family) and, when its trainer recorded them, its most frequent
+    training tags, which usually include its trigger words."""
+    rows = await asyncio.to_thread(lora_store.all_loras)
+    able = [m.id for m in catalog.CATALOG if m.takes_loras and models.is_installed(m)]
+    text = json.dumps({"loras": rows, "models_taking_loras": able,
+                       "add_one": "./upload.sh file.safetensors (from your machine), or download_lora(url)"}, indent=1)
+    return CallToolResult(content=[TextContent(type="text", text=text)])
+
+
+@mcp.tool()
+async def download_lora(
+    url: Annotated[str, Field(description="A direct link to the .safetensors: a Hugging Face file link (…/blob/… or "
+                                          "…/resolve/…, or 'user/repo/file.safetensors'), a Civitai download link "
+                                          "(civitai.com/api/download/models/<version id>, or a model page URL with "
+                                          "?modelVersionId=…), or any other https link.")],
+    ctx: Context,
+    name: Annotated[str | None, Field(description="Name to store it under; default: the file's own name.")] = None,
+    overwrite: Annotated[bool, Field(description="Replace a different LoRA stored under the same name.")] = False,
+) -> CallToolResult:
+    """Fetches a LoRA (.safetensors, usually 20-900 MB) onto the server, where generations can use it by name.
+    Checks it is a LoRA and returns its name and what it was trained for. Some Civitai files need the server's
+    CIVITAI_TOKEN."""
+    d = lora_store.Download(url, name, overwrite)
+    local = Path(url).expanduser()
+    if local.is_absolute() and cfg.allow_local_paths and local.is_file():
+        worker = asyncio.create_task(asyncio.to_thread(d.copy_from, local))
+    else:
+        worker = asyncio.create_task(asyncio.to_thread(d.run))
+    while not worker.done():
+        await asyncio.wait({worker}, timeout=2)
+        with contextlib.suppress(Exception):
+            total = d.total / 2**20 if d.total else None
+            await ctx.report_progress(d.done / 2**20, total, f"Downloading LoRA: {d.done / 2**20:.0f} MB")
+    if d.error:
+        return _error(d.error)
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(d.result, indent=1))])
+
+
+@mcp.tool()
+async def delete_lora(name: Annotated[str, Field(description="The LoRA's name, from list_loras.")]) -> CallToolResult:
+    """Deletes a LoRA file from the server. Ask the user first."""
+    try:
+        gone = lora_store.delete(name)
+    except ValueError as e:
+        return _error(str(e))
+    return CallToolResult(content=[TextContent(type="text", text=f"deleted {gone}")])
 
 
 # ---------------------------------------------------------------- tools: jobs
@@ -803,6 +890,28 @@ async def upload(request: Request) -> Response:
         return JSONResponse(await asyncio.to_thread(_store_upload, data))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=415)
+
+
+@mcp.custom_route("/loras", methods=["POST"])
+async def upload_lora(request: Request) -> Response:
+    """Stores a LoRA sent as the raw request body (upload.sh file.safetensors), named by ?name=…; returns its
+    description (name, size, trained_for). Streams to disk: LoRAs run to hundreds of MB."""
+    name = request.query_params.get("name") or "lora.safetensors"
+    overwrite = request.query_params.get("overwrite") in ("1", "true")
+    tmp = lora_store.incoming()
+    written = 0
+    try:
+        with open(tmp, "wb") as f:
+            async for chunk in request.stream():
+                written += len(chunk)
+                if written > lora_store.MAX_BYTES:
+                    raise ValueError(f"larger than {lora_store.MAX_BYTES / 2**30:.0f} GB (TURBO_MAX_LORA_GB): not a LoRA?")
+                f.write(chunk)
+        return JSONResponse(await asyncio.to_thread(lora_store.keep, tmp, name, overwrite))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=415)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @mcp.custom_route("/upload.sh", methods=["GET"])

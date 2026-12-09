@@ -67,12 +67,67 @@ enum VerifySDXL {
         eval(decoded)
         ok = Verify.report("vae decode", got: decoded, want: try reference("image")) && ok
 
+        // 4b. LoRAs, where Engine/Reference/sdxl_lora_reference.py has added them.
+        ok = try loras(model, fixture: fixture, json: json, plainPositive: positive, plainUNet: try reference("unet_out"),
+                       reference: reference, counts: true) && ok
+
         // 5. The engine's float16 UNet, shown: MLX's float16 kernels round differently from PyTorch's.
         print("loading the UNet in float16…")
-        let half = try SDXLModel(modelPath: URL(fileURLWithPath: snapshot), loadTokenizer: false, unetPrecision: .float16)
+        let half = try SDXLModel(modelPath: URL(fileURLWithPath: snapshot), unetPrecision: .float16)
         _ = try unetStages(half, label: " fp16", counts: false, json: json, reference: reference, references: references,
                            positive: refPositive, negative: refNegative)
+        _ = try loras(half, fixture: fixture, json: json, plainPositive: try half.conditioning(json["prompt"] as? String ?? ""),
+                      plainUNet: try reference("unet_out"), reference: reference, counts: false, label: " fp16")
         return ok
+    }
+
+    /// Each LoRA file of `<fixture>/lora` on the model at its strength, against diffusers' own loader:
+    /// the prompt's and the negative's conditioning through the adapted encoders, and one UNet pass on
+    /// the fixture's input with diffusers' adapted conditioning; then the LoRAs taken off, which must
+    /// give the plain conditioning back bit for bit. Nothing to do (true) without the folder.
+    static func loras(
+        _ model: SDXLModel, fixture: URL, json: [String: Any], plainPositive: SDXLModel.Conditioning, plainUNet: MLXArray,
+        reference: (String) throws -> MLXArray, counts: Bool, label: String = ""
+    ) throws -> Bool {
+        let folder = fixture.appending(path: "lora", directoryHint: .isDirectory)
+        guard let data = try? Data(contentsOf: folder.appending(path: "lora.json")),
+              let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return true }
+        let refs = try loadArrays(url: folder.appending(path: "references.safetensors"))
+        func want(_ name: String) throws -> MLXArray {
+            guard let array = refs[name] else { throw Verify.VerifyError.missingReference("lora/\(name)") }
+            return array
+        }
+        let size = (json["size"] as? NSNumber)?.intValue ?? 512
+        let row: [Float] = [Float(size), Float(size), 0, 0, Float(size), Float(size)]
+        let timeIds = MLXArray(row + row, [2, 6])
+        let t = try reference("unet_t")
+        let input = try reference("unet_input")
+        var ok = true
+        for entry in entries {
+            guard let file = entry["file"] as? String, let format = entry["format"] as? String else { continue }
+            let scale = (entry["scale"] as? NSNumber)?.doubleValue ?? 1
+            for line in try model.loras.set([LoRASpec(path: folder.appending(path: file).path, scale: scale)], on: model.adaptedModule) {
+                print("  " + line)
+            }
+            let positive = try model.conditioning(json["prompt"] as? String ?? "")
+            let negative = try model.conditioning(json["negative"] as? String ?? "")
+            ok = Verify.report("\(format) embeds\(label)", got: positive.context, want: try want("\(format)_prompt_embeds"), counts: counts) && ok
+            ok = Verify.report("\(format) pooled\(label)", got: positive.pooled, want: try want("\(format)_pooled"), counts: counts) && ok
+            ok = Verify.report("\(format) neg embeds\(label)", got: negative.context, want: try want("\(format)_negative_embeds"), counts: counts) && ok
+            let context = concatenated([try want("\(format)_negative_embeds"), try want("\(format)_prompt_embeds")], axis: 0)
+            let pooled = concatenated([try want("\(format)_negative_pooled"), try want("\(format)_pooled")], axis: 0)
+            let out = model.unet(input, timestep: concatenated([t, t]), context: context, textEmbeds: pooled, timeIds: timeIds)
+            eval(out)
+            ok = Verify.report("\(format) unet\(label)", got: out, want: try want("\(format)_unet_out"), counts: counts) && ok
+            let moved = sqrt(square(out.asType(.float32) - plainUNet).mean()).item(Float.self) / sqrt(square(plainUNet).mean()).item(Float.self)
+            print(String(format: "    (the LoRA moves the pass %.2f%% RMS from the plain one)", moved * 100))
+        }
+        try model.loras.set([], on: model.adaptedModule)
+        let again = try model.conditioning(json["prompt"] as? String ?? "")
+        let restored = arrayEqual(again.context, plainPositive.context).item(Bool.self)
+            && arrayEqual(again.pooled, plainPositive.pooled).item(Bool.self)
+        print("  \(restored ? "✓" : "✗") LoRAs taken off\(label)   \(restored ? "the plain conditioning again, bit for bit" : "differs from the plain conditioning")")
+        return (restored || !counts) && ok
     }
 
     /// One UNet pass, each step of the plain-Euler loop from the reference's previous latents

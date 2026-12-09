@@ -74,7 +74,8 @@ class Model:
 
     @property
     def takes_loras(self) -> bool:
-        return self.family in ("z-image-turbo", "flux2-klein", "flux3-klein", "qwen-image", "qwen-image-edit", "ltx-2", "ltx-2.5")
+        return self.family in ("z-image-turbo", "flux2-klein", "flux3-klein", "qwen-image", "qwen-image-edit", "ltx-2", "ltx-2.5",
+                               "sdxl")
 
     @property
     def produces_alpha(self) -> bool:

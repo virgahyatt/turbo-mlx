@@ -60,7 +60,10 @@ Environment variables, or `KEY=value` lines in `~/.config/turbo-mlx-mcp/env`:
 | `TURBO_KEEP_DAYS` | `7` | Delete results, uploads and fetched input pictures older than this (their links stop working). Only files the server named itself are touched. `0`: keep everything. |
 | `TURBO_PREVIEW_KEEP_MINUTES` | `60` | Delete the small `include_image` previews (`previews/`) after this long; they are made again when asked for. `0`: keep them. |
 | `TURBO_ALLOW_LOCAL_PATHS` | off | `1` lets clients pass input pictures as file paths on the server. |
-| `HF_TOKEN` | none | Needed for gated models (FLUX 3 Image Klein, LTX-2.5): accept their licence on Hugging Face first. |
+| `HF_TOKEN` | none | Needed for gated models (FLUX 3 Image Klein, LTX-2.5): accept their licence on Hugging Face first. Also sent by `download_lora` for Hugging Face links. |
+| `TURBO_LORA_DIR` | `~/TurboMLX/loras` | Where LoRA files are kept. They don't expire; `delete_lora` removes one. |
+| `TURBO_MAX_LORA_GB` | `4` | Largest LoRA file the server accepts. |
+| `CIVITAI_TOKEN` | none | Sent by `download_lora` for Civitai links (some files need a signed-in account). |
 
 ## Connect a client
 
@@ -105,6 +108,9 @@ cd mcp-server && uv run python tests/smoke_client.py http://192.168.1.20:8765/mc
 | `generate_sound_effect` | MOSS-SoundEffect: up to 30 s of sound from a description. WAV URL. |
 | `upscale_image` | SeedVR2 3B: enlarge a picture 2-4x. |
 | `image_to_3d` | Idol: one picture of an object to a Gaussian-splat GLB. |
+| `list_loras` | The LoRA files on the server: name, size, what each was trained for, its most frequent training tags (usually its trigger words). |
+| `download_lora` | Fetch a LoRA from a Hugging Face, Civitai or other https link onto the server. |
+| `delete_lora` | Remove a LoRA file. |
 | `get_job`, `list_jobs`, `cancel_job` | Follow, list and cancel jobs. `get_job(details=true)` adds seed, size, timings and peak memory. |
 | `unload_model` | Free the GPU memory of the loaded model. |
 
@@ -131,6 +137,30 @@ and never prints it, so an agent never handles it; a leading `@` (a chat file me
 Sending the same picture again returns the same link; GIF, TIFF, BMP and other formats `sips` reads are
 converted to PNG. Without the script: `curl --data-binary @picture.png -H "Authorization: Bearer YOUR_TOKEN"
 http://192.168.1.20:8765/upload` returns `{"url", "file", "width", "height"}`.
+
+### LoRAs
+
+`generate_image`, `edit_image` and `generate_video` take `loras: [{"name": "my-style", "scale": 0.8}]` on the
+models `list_models` marks `loras: true`: Z-Image, FLUX.2 Klein, FLUX 3, Qwen-Image and its editor, LTX-2.3 /
+2.5 and SDXL (WAI-Illustrious; on SDXL a LoRA adapts the UNet, LoCon convolutions included, and both text
+encoders). Several can be stacked. Changing LoRAs or their strength takes well under a second: the model is
+not loaded again. A LoRA must be trained for the model's family (`list_loras` shows what each was trained for);
+one that isn't fails with a message saying so.
+
+LoRA files live on the server (`TURBO_LORA_DIR`) until deleted. Get one there from the client's machine with the
+same `upload.sh` (a `.safetensors` file goes to the LoRA folder):
+
+```bash
+./upload.sh my-style.safetensors
+# lora my-style (sdxl, 217 MB) my-style.safetensors
+```
+
+or let the server fetch it with `download_lora(url)`: a Hugging Face file link (or `user/repo/file.safetensors`),
+a Civitai download link (or a model page URL with `?modelVersionId=`), or any https link. Without the script:
+`curl -T my-style.safetensors -X POST -H "Authorization: Bearer YOUR_TOKEN" "http://192.168.1.20:8765/loras?name=my-style.safetensors"`.
+Each file is checked on arrival (a safetensors file with LoRA matrices); the same file sent twice is stored once.
+
+### Notes
 
 A picture pasted into a chat client is only in the language model's context and can't be passed to the
 tools; the agent has to upload its file as above. The GPU runs one job at a time; others queue.

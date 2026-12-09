@@ -149,8 +149,9 @@ are computed a chunk of pixel rows at a time instead (`ChunkedAttention`, 256 MB
 most), the same math to rounding.
 
 `loras` (a list of files, each with a `scale`) puts LoRAs on the transformer of Z-Image, FLUX.2
-Klein, FLUX 3, Qwen-Image and its editor, the families mflux applies them to, and of LTX-2.3 and LTX-2.5
-(both stages, both transformers), as ltx-2-mlx does (`LoRA/`). A file's keys are
+Klein, FLUX 3, Qwen-Image and its editor, the families mflux applies them to, of LTX-2.3 and LTX-2.5
+(both stages, both transformers), as ltx-2-mlx does (`LoRA/`), and on SDXL's UNet and both CLIP
+encoders, as diffusers' `load_lora_weights` does (see below). A file's keys are
 looked up in mflux's own mappings, exported to `LoRAMappingTables.swift` by
 `Fixtures/export_lora_mappings.py`, once their prefixes (`diffusion_model.`, `transformer.`, …) and
 matrix names (`lora_A`, `lora_down`, `lora.down`, …) are stripped; Kohya's underscored keys are
@@ -170,6 +171,34 @@ a second, without loading the model again), and none gives the model back bit fo
 and LTX-2 put them back on a transformer that Save memory had released. A file
 whose layers are not the model's, or not of its size, fails the image with a message saying so;
 LoKr and DoRA adapters are refused.
+
+SDXL has no table: its layers are found by their aliases (`SDXLLoRANames`), made from the module's
+own paths in each spelling SDXL LoRAs come in. These are Kohya's (`lora_unet_` and the original LDM
+layout underscored, `input_blocks_4_1_transformer_blocks_0_attn1_to_q`, with the encoders as `lora_te1_` / `lora_te2_`), Kohya's with
+diffusers' names after `lora_unet_`, diffusers' and PEFT's (`unet.`, `text_encoder.`,
+`text_encoder_2.`), and the LDM layout dotted. LoCon's convolution adapters (a down kernel of the
+layer's size, a 1 × 1 up) go on the resnets' convolutions as `LoRAConv2d`, run with the layer's
+stride and padding. The adapters are cast to their layer's precision (`matchesLayerPrecision`), so
+the float16 UNet's activations stay float16, and the cached prompt conditionings are dropped
+whenever the LoRAs change, since a LoRA on the encoders changes them.
+`Reference/sdxl_lora_reference.py` writes random LoRA files in the three spellings over 27 layers
+(attention, feed-forward, the transformers' projections, 3 × 3 and 1 × 1 convolutions, a time
+projection and layers of both encoders), with the LDM names written out by hand and read by
+diffusers' own converter, and records diffusers' conditioning and one UNet pass with each:
+
+```bash
+VIRTUAL_ENV=build/sdxl-venv uv pip install peft
+build/sdxl-venv/bin/python -I Engine/Reference/sdxl_lora_reference.py build/fixtures/sdxl
+MLX_ENABLE_TF32=0 build/bin/turbo-engine verify build/fixtures/sdxl
+```
+
+On 9 December 2026 (M6, WAI-NSFW-Illustrious v15, 512 × 512, strength 0.8): in each spelling the
+conditioning as close to diffusers' as without a LoRA, and the UNet pass within 4e-6 of it, where the
+LoRA moves the pass 0.47% (RMS); in float16, 0.04% (RMS) from diffusers' float32; taken off, the
+plain conditioning again bit for bit. A real Illustrious style LoRA from Hugging Face (Kohya's LDM
+spelling, 722 UNet layers) went on whole, every key placed, in 0.3 s. diffusers 0.38 with transformers 5 leaves the CLIP encoders'
+`k_proj` / `v_proj` LoRAs out (and finds no encoder layer at all in CLIP ViT-L unless the script
+drops a `text_model.` level its loader expects), so the reference adapts only their other layers.
 
 ## Building
 
