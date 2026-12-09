@@ -71,6 +71,9 @@ enum VerifySDXL {
         ok = try loras(model, fixture: fixture, json: json, plainPositive: positive, plainUNet: try reference("unet_out"),
                        reference: reference, counts: true) && ok
 
+        // 4c. Training, where Engine/Reference/sdxl_train_reference.py has added it.
+        ok = try training(model, fixture: fixture, json: json, reference: reference) && ok
+
         // 5. The engine's float16 UNet, shown: MLX's float16 kernels round differently from PyTorch's.
         print("loading the UNet in float16…")
         let half = try SDXLModel(modelPath: URL(fileURLWithPath: snapshot), unetPrecision: .float16)
@@ -78,6 +81,48 @@ enum VerifySDXL {
                            positive: refPositive, negative: refNegative)
         _ = try loras(half, fixture: fixture, json: json, plainPositive: try half.conditioning(json["prompt"] as? String ?? ""),
                       plainUNet: try reference("unet_out"), reference: reference, counts: false, label: " fp16")
+        return ok
+    }
+
+    /// The VAE's encoder on the reference image, then one training step's loss and LoRA gradients against
+    /// PyTorch's (PEFT on diffusers' UNet, float32): `<fixture>/train`. Nothing to do (true) without the folder.
+    static func training(_ model: SDXLModel, fixture: URL, json: [String: Any], reference: (String) throws -> MLXArray) throws -> Bool {
+        let folder = fixture.appending(path: "train", directoryHint: .isDirectory)
+        guard let data = try? Data(contentsOf: folder.appending(path: "train.json")),
+              let meta = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
+        let refs = try loadArrays(url: folder.appending(path: "references.safetensors"))
+        func want(_ name: String) throws -> MLXArray {
+            guard let array = refs[name] else { throw Verify.VerifyError.missingReference("train/\(name)") }
+            return array
+        }
+        var ok = true
+        let encoder = try SDXLVAEEncoder.load(modelPath: model.modelPath)
+        let latents = encoder.encode(try want("image"))
+        eval(latents)
+        ok = Verify.report("vae encode", got: latents, want: try want("latents")) && ok
+
+        let size = (json["size"] as? NSNumber)?.intValue ?? 512
+        let lora = try loadArrays(url: folder.appending(path: "lora.safetensors"))
+        let result = try SDXLLoRATrainer.verificationStep(
+            model: model, lora: lora, rank: (meta["rank"] as? NSNumber)?.intValue ?? 4,
+            alpha: (meta["alpha"] as? NSNumber)?.floatValue ?? 2, latents: try want("latents"), noise: try want("noise"),
+            timestep: (meta["t"] as? NSNumber)?.intValue ?? 500, gamma: (meta["gamma"] as? NSNumber)?.floatValue ?? 5,
+            context: try reference("prompt_embeds"), pooled: try reference("pooled"),
+            timeIds: MLXArray([Float(size), Float(size), 0, 0, Float(size), Float(size)], [1, 6])
+        )
+        print("  \(result.layers == 722 ? "✓" : "✗") LoRA layers      \(result.layers) (Kohya's and PEFT's: 722)")
+        ok = result.layers == 722 && ok
+        ok = Verify.report("train loss", got: result.loss.reshaped([1]), want: try want("loss")) && ok
+        for name in meta["sample"] as? [String] ?? [] {
+            guard let a = result.gradA[name], let b = result.gradB[name] else {
+                print("  ✗ no gradient for \(name)")
+                ok = false
+                continue
+            }
+            let short = name.replacingOccurrences(of: "transformer_blocks", with: "tb").replacingOccurrences(of: "attentions", with: "at")
+            ok = Verify.report("∂down \(short)", got: a, want: try want("grad_A.\(name)")) && ok
+            ok = Verify.report("∂up \(short)", got: b, want: try want("grad_B.\(name)")) && ok
+        }
         return ok
     }
 

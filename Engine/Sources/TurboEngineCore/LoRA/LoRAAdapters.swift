@@ -152,7 +152,7 @@ public final class LoRAAdapters {
         try? Self.update(module, with: originals.map { ($0.key, $0.value) }, leaves: module.leafModules().flattened())
     }
 
-    private static func update(_ module: Module, with replacements: [(String, Module)], leaves: [(String, Module)]) throws {
+    static func update(_ module: Module, with replacements: [(String, Module)], leaves: [(String, Module)]) throws {
         let layers = Dictionary(leaves, uniquingKeysWith: { first, _ in first })
         let tree = WeightLoading.completingLists(NestedItem.unflattened(replacements), at: "", layers: layers)
         try module.update(modules: NestedDictionary(item: tree), verify: .none)

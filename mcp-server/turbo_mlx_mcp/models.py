@@ -35,7 +35,7 @@ def _has_files(folder: Path, patterns: list[str] | tuple[str, ...]) -> bool:
     files: list[str] | None = None
     for pattern in patterns:
         if not any(ch in pattern for ch in "*?["):
-            if not (folder / pattern).exists() and pattern.endswith((".safetensors", "config.json", ".json")):
+            if not (folder / pattern).exists() and pattern.endswith((".safetensors", "config.json", ".json", ".onnx", ".csv")):
                 # Optional extras (README, LICENSE) may be missing upstream; weights and configs may not.
                 if pattern not in ("README.md", "LICENSE", "LICENSE.md", "NOTICE", "NOTICE.md", "quantize_config.json",
                                    "split_model.json", "tokenizer_config.json", "added_tokens.json"):

@@ -30,7 +30,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import CallToolResult, ImageContent, TextContent
 
-from . import catalog, loras as lora_store, models
+from . import catalog, loras as lora_store, models, tagger
 from .engine import TERMINAL, EngineManager, Job
 
 log = logging.getLogger("turbo-mlx-mcp")
@@ -77,7 +77,8 @@ mcp = MCPServer(
         "(./upload.sh picture.jpg prints the link to pass, and the picture's width x height; get the script once "
         "with: curl -so upload.sh <server>/upload.sh && chmod +x upload.sh). Never send pictures as base64. "
         "LoRAs: models with loras=true in list_models take `loras` [{\"name\": ..., \"scale\": 0.8}] naming files "
-        "from list_loras; put one on the server with ./upload.sh file.safetensors, or download_lora(url)."
+        "from list_loras; put one on the server with ./upload.sh file.safetensors, or download_lora(url). "
+        "train_lora makes a new one from 10-40 uploaded pictures (SDXL models; tag_images previews the captions)."
     ),
 )
 
@@ -246,9 +247,9 @@ def _model_spec(m: catalog.Model) -> dict[str, Any]:
     return spec
 
 
-def _submit(m: catalog.Model, kind: str, params: dict[str, Any]) -> Job:
+def _submit(m: catalog.Model, kind: str, params: dict[str, Any], output: Path | None = None) -> Job:
     job_id = os.urandom(16).hex()
-    params["output"] = str(cfg.output_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{job_id}.{EXT[m.media]}")
+    params["output"] = str(output or cfg.output_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{job_id}.{EXT[m.media]}")
     params.setdefault("prompt", "")
     params.setdefault("width", 0)
     params.setdefault("height", 0)
@@ -283,7 +284,8 @@ def clean_outputs(now: float | None = None) -> int:
     except the files a queued or running job reads or writes. Returns how many it deleted."""
     now = time.time() if now is None else now
     keep = {Path(v) for j in list(engine.jobs.values()) if j.status not in TERMINAL
-            for v in [j.params.get("output"), j.params.get("image"), *(j.params.get("images") or [])] if isinstance(v, str)}
+            for v in [j.params.get("output"), j.params.get("image"), *(j.params.get("images") or []),
+                      *(p.get("path") for p in (j.params.get("train") or {}).get("images", []))] if isinstance(v, str)}
     doomed: list[Path] = []
     if cfg.keep_days > 0:
         for folder in (cfg.output_dir, cfg.output_dir / "inputs"):
@@ -325,6 +327,8 @@ def _job_result(job: Job, details: bool = False, include_image: bool = False) ->
     """A finished job answers with its link alone; `details` adds the seed, size, timings and peak memory, as
     text (no inline picture: a full-size PNG exceeds the 1 MB message limit of standard MCP clients). Running,
     failed and cancelled jobs answer with their short status."""
+    if job.kind == "train" and job.status == "done" and job.result:
+        return _trained_result(job)
     if job.status == "done" and job.result and not details:
         content: list[Any] = [TextContent(type="text", text=_file_url(job.result["path"]))]
         content += _preview_content(job) if include_image else []
@@ -349,6 +353,22 @@ def _job_result(job: Job, details: bool = False, include_image: bool = False) ->
     if include_image and job.status == "done":
         content += _preview_content(job)
     return CallToolResult(content=content, is_error=job.status == "failed")
+
+
+def _trained_result(job: Job) -> CallToolResult:
+    """A finished training: the new LoRA's name and how to use it."""
+    r = job.result or {}
+    train = job.params.get("train") or {}
+    name = Path(r.get("path", "")).stem
+    trigger = train.get("trigger")
+    info = {
+        "lora": name, "status": "trained", "layers": r.get("layers"), "steps": r.get("steps"), "final_loss": r.get("loss"),
+        "minutes": round((r.get("seconds") or 0) / 60, 1), "pictures": len(train.get("images", [])),
+        "trigger": trigger,
+        "next": (f'Use it with model {job.model_id!r} (or another SDXL model of the same kind): loras=[{{"name": "{name}", '
+                 f'"scale": 0.8}}]' + (f', with "{trigger}" in the prompt.' if trigger else ".")),
+    }
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(info, indent=1))])
 
 
 def _preview_content(job: Job) -> list[Any]:
@@ -399,7 +419,7 @@ ImageRef = Annotated[str, Field(description="Usually the URL (or file name) of a
 # ---------------------------------------------------------------- tools: models
 
 @mcp.tool()
-async def list_models(media: Annotated[Literal["image", "video", "audio", "3d"] | None,
+async def list_models(media: Annotated[Literal["image", "video", "audio", "3d", "tagger"] | None,
                                        Field(description="Only models making this.")] = None) -> CallToolResult:
     """Lists the models this server can run, whether each is downloaded, and its default settings."""
     with contextlib.suppress(Exception):
@@ -418,7 +438,7 @@ async def list_models(media: Annotated[Literal["image", "video", "audio", "3d"] 
             "default_guidance": m.default_guidance() if m.supports_guidance else None,
             "negative_prompt": m.supports_negative_prompt, "reference_images": m.takes_reference_image,
             **({"default_negative_prompt": m.default_negative} if m.default_negative else {}),
-            "loras": m.takes_loras, "transparent_background": m.produces_alpha,
+            "loras": m.takes_loras, "trains_loras": m.trains_loras, "transparent_background": m.produces_alpha,
         })
     host = engine.info or {}
     text = json.dumps({"device": host.get("device"), "memory_gb": round(host.get("memory", 0) / 2**30) or None,
@@ -779,6 +799,113 @@ async def download_lora(
     if d.error:
         return _error(d.error)
     return CallToolResult(content=[TextContent(type="text", text=json.dumps(d.result, indent=1))])
+
+
+def _tagger() -> tagger.Tagger:
+    m = catalog.find("wd-tagger")
+    if not models.is_installed(m):
+        raise ValueError(f"the picture tagger ({m.id}, about {m.size_gb:.1f} GB) is not downloaded: ask the user, then "
+                         f"download_model(model_id={m.id!r}, confirm=true). Or give every picture its own caption.")
+    return tagger.get(models.model_path(m))
+
+
+def _caption(base: str, trigger: str | None) -> str:
+    """A caption with the trigger word first (added when it is not there)."""
+    base = base.strip()
+    if trigger and not re.match(rf"\s*{re.escape(trigger)}\s*(,|$)", base):
+        return f"{trigger}, {base}" if base else trigger
+    return base
+
+
+@mcp.tool()
+async def tag_images(
+    images: Annotated[list[str], Field(description="Pictures: links or file names of uploads / results on this server.")],
+    trigger: Annotated[str | None, Field(description="Trigger word to put first in each caption.")] = None,
+    threshold: Annotated[float, Field(ge=0.1, le=0.95, description="Lowest confidence for a tag (0.35 is usual).")] = 0.35,
+    exclude_tags: Annotated[list[str] | None, Field(description="Tags to leave out (e.g. the fixed features of a character "
+                                                               "the trigger word should carry: hair colour, eye colour).")] = None,
+) -> CallToolResult:
+    """Danbooru-style tags for pictures (WD tagger), as captions for train_lora: run it first to see and edit what
+    train_lora would use. Returns, for each picture, its caption (trigger first, then the tags, most confident
+    first) and rating."""
+    try:
+        paths = [_input_image(r) for r in images]
+        t = await asyncio.to_thread(_tagger)
+        exclude = {x.strip().replace("_", " ") for x in exclude_tags or []}
+        rows = []
+        for path in paths:
+            tags = await asyncio.to_thread(t.tag, path, threshold)
+            rows.append({"image": Path(path).name, "caption": tags.caption(trigger, exclude), "rating": tags.rating})
+    except (ValueError, OSError) as e:
+        return _error(str(e))
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(rows, indent=1, ensure_ascii=False))])
+
+
+@mcp.tool()
+async def train_lora(
+    name: Annotated[str, Field(description="The new LoRA's name (letters, digits, - and _).")],
+    images: Annotated[list[str | dict[str, str]], Field(description=(
+        'Training pictures (10-40 is typical; at least 1): links or file names of uploads / results, or '
+        '{"image": ..., "caption": "..."} to give a caption. Pictures without one are auto-tagged (wd-tagger).'))],
+    ctx: Context,
+    trigger: Annotated[str | None, Field(description="A rare word that will call up what is learnt, e.g. 'zk_mira'; "
+                                                     "put first in every caption. Default: the name.")] = None,
+    model: Annotated[str | None, Field(description="An SDXL model (trains_loras=true in list_models); default: the first "
+                                                   "downloaded.")] = None,
+    steps: Annotated[int | None, Field(ge=50, le=10000, description="Default: 100 per picture, 500-2000.")] = None,
+    rank: Annotated[int, Field(ge=2, le=128, description="Capacity: 16 is usual (an ~80 MB file); 8 for a simple style.")] = 16,
+    learning_rate: Annotated[float, Field(ge=1e-6, le=1e-3)] = 1e-4,
+    resolution: Annotated[int, Field(ge=512, le=1536, description="Training size: 1024 for SDXL; 768 is faster.")] = 1024,
+    exclude_tags: Annotated[list[str] | None, Field(description="Tags left out of auto captions: the features the trigger "
+                                                               "should carry (a character's hair or eye colour...).")] = None,
+    overwrite: Annotated[bool, Field(description="Replace an existing LoRA of this name.")] = False,
+    seed: SeedArg = None,
+    wait_seconds: WaitArg = None,
+) -> CallToolResult:
+    """Trains a new LoRA (SDXL) from pictures of a character, object or style, and stores it on the server under
+    `name` for use in `loras`. Long (an hour or more for 1000-2000 steps at 1024): the call returns a job_id to follow
+    with get_job, whose progress shows the step and the loss. Upload local pictures with ./upload.sh first. Ask the
+    user before starting: it occupies the server for that long."""
+    try:
+        m = _resolve_model(model, catalog.IMAGE, family="sdxl")
+        if not m.trains_loras:
+            raise ValueError(f"{m.id} cannot train LoRAs; models that can: "
+                             + ", ".join(x.id for x in catalog.CATALOG if x.trains_loras))
+        _require_installed(m)
+        if not 1 <= len(images) <= 200:
+            raise ValueError("give 1-200 pictures (10-40 is typical)")
+        clean = lora_store.clean_name(name)
+        stem = Path(clean).stem
+        trigger = (trigger or stem).strip()
+        target = lora_store.folder() / clean
+        if target.exists() and not overwrite:
+            raise ValueError(f"a LoRA named {stem!r} exists: pick another name or pass overwrite=true")
+        if any(j.kind == "train" and j.status not in TERMINAL and j.params.get("output") == str(target)
+               for j in engine.jobs.values()):
+            raise ValueError(f"a LoRA named {stem!r} is already being trained")
+        exclude = {x.strip().replace("_", " ") for x in exclude_tags or []}
+        pictures = []
+        t = None
+        for item in images:
+            if isinstance(item, dict):
+                ref, caption = item.get("image") or item.get("url") or "", item.get("caption")
+            else:
+                ref, caption = item, None
+            path = _input_image(ref)
+            if not caption:
+                t = t or await asyncio.to_thread(_tagger)
+                caption = (await asyncio.to_thread(t.tag, path)).caption(trigger, exclude)
+            pictures.append({"path": path, "caption": _caption(caption, trigger)})
+        steps = steps or max(500, min(2000, 100 * len(pictures)))
+        params: dict[str, Any] = {
+            "seed": seed, "steps": steps, "prompt": f"LoRA {stem}",
+            "train": {"images": pictures, "rank": rank, "alpha": rank / 2, "learning_rate": learning_rate,
+                      "resolution": resolution - resolution % 64, "trigger": trigger, "name": stem, "base_model": m.repo},
+        }
+    except (ValueError, KeyError, OSError) as e:
+        return _error(str(e))
+    job = _submit(m, "train", params, output=target)
+    return await _run(job, ctx, wait_seconds)
 
 
 @mcp.tool()

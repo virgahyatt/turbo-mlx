@@ -79,6 +79,9 @@ public struct GenerationParams: Decodable {
     /// `negative_prompt` steer it, `steps` are the DiT's (1 to 200).
     public let lyrics: String?
     public let duration: Double?
+    /// A LoRA to train instead of an image (SDXL): the pictures and their captions, the rank, the learning rate…;
+    /// `steps`, `seed` and `output` (the .safetensors to write) are the request's own (`SDXLLoRATrainer`).
+    public let train: TrainParams?
 
     /// The pictures given, `images` or else `image`.
     public var imagePaths: [String] {

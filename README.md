@@ -111,6 +111,8 @@ cd mcp-server && uv run python tests/smoke_client.py http://192.168.1.20:8765/mc
 | `list_loras` | The LoRA files on the server: name, size, what each was trained for, its most frequent training tags (usually its trigger words). |
 | `download_lora` | Fetch a LoRA from a Hugging Face, Civitai or other https link onto the server. |
 | `delete_lora` | Remove a LoRA file. |
+| `train_lora` | Train a new LoRA (SDXL) from pictures of a character, object or style; it lands in the LoRA folder. |
+| `tag_images` | Danbooru tags for pictures (WD tagger), to preview and edit `train_lora`'s captions. |
 | `get_job`, `list_jobs`, `cancel_job` | Follow, list and cancel jobs. `get_job(details=true)` adds seed, size, timings and peak memory. |
 | `unload_model` | Free the GPU memory of the loaded model. |
 
@@ -159,6 +161,26 @@ or let the server fetch it with `download_lora(url)`: a Hugging Face file link (
 a Civitai download link (or a model page URL with `?modelVersionId=`), or any https link. Without the script:
 `curl -T my-style.safetensors -X POST -H "Authorization: Bearer YOUR_TOKEN" "http://192.168.1.20:8765/loras?name=my-style.safetensors"`.
 Each file is checked on arrival (a safetensors file with LoRA matrices); the same file sent twice is stored once.
+
+### Training a LoRA
+
+`train_lora(name, images, trigger)` trains a LoRA on an SDXL model (`trains_loras: true` in `list_models`) from
+pictures uploaded with `upload.sh` or made by the server, and stores it in the LoRA folder under `name`. 10-40
+varied pictures of one character, object or style work best. The engine trains it natively, like it generates:
+
+- **Captions.** A picture without a caption is tagged by the WD EVA02-Large tagger (`wd-tagger` in the catalog:
+  1.3 GB, downloaded like a model, runs on the CPU), with the trigger word first. `exclude_tags` drops tags
+  the trigger should carry (a character's hair or eye colour). `tag_images` shows the captions first, to
+  edit and pass back as `{"image": ..., "caption": ...}`.
+- **Training.** A LoRA of rank 16 (alpha 8) goes on the UNet's 722 transformer layers (attention,
+  feed-forward, projections), the layers Kohya trains by default. Each picture is cropped to the aspect
+  bucket nearest its shape (about `resolution`² pixels) and encoded once by the VAE. Captions are shuffled
+  each step, trigger kept first. The loss is ε-prediction's MSE weighted by min-SNR (γ 5); AdamW at 1e-4
+  with warmup and a cosine decay. Steps default to 100 per picture (500-2000).
+- **Time.** At 1024 an SDXL step takes a few seconds, so 1500 steps run for over an hour. The job holds the
+  server meanwhile. `get_job` shows the step and the smoothed loss, and `cancel_job` stops it.
+- **Result.** A standard Kohya LoRA file (with Kohya's metadata, tag frequencies and the trigger phrase), so it
+  also works in ComfyUI or A1111. Use it with `loras: [{"name": ..., "scale": 0.8}]` and the trigger word in the prompt.
 
 ### Notes
 

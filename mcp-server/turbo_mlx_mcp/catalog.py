@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 # Families by what they make.
-IMAGE, VIDEO, AUDIO, MODEL3D = "image", "video", "audio", "3d"
+IMAGE, VIDEO, AUDIO, MODEL3D, TAGGER = "image", "video", "audio", "3d", "tagger"
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,8 @@ class Model:
             return MODEL3D
         if self.family in ("minimax-music3", "moss-soundeffect"):
             return AUDIO
+        if self.family == "wd-tagger":
+            return TAGGER
         return IMAGE
 
     @property
@@ -76,6 +78,11 @@ class Model:
     def takes_loras(self) -> bool:
         return self.family in ("z-image-turbo", "flux2-klein", "flux3-klein", "qwen-image", "qwen-image-edit", "ltx-2", "ltx-2.5",
                                "sdxl")
+
+    @property
+    def trains_loras(self) -> bool:
+        """LoRA training in the engine (train_lora)."""
+        return self.family == "sdxl"
 
     @property
     def produces_alpha(self) -> bool:
@@ -110,7 +117,7 @@ class Model:
             "ming": 12, "z-image-turbo": 9, "flux2-klein": 50 if self.is_klein_base else 4,
             "flux3-klein": 50 if self.is_klein_base else 16, "moss-image": 50, "qwen-image": 20,
             "qwen-image-edit": 20, "sensenova": 8, "ltx-2": 8, "ltx-2.5": 8, "seedvr2": 1, "idol": 50,
-            "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28,
+            "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28, "wd-tagger": 1,
         }[self.family]
 
     def step_range(self, quality: bool = False) -> tuple[int, int]:
@@ -121,7 +128,7 @@ class Model:
             "flux3-klein": (10, 60) if self.is_klein_base else (4, 32), "moss-image": (10, 60),
             "qwen-image": (10, 50), "qwen-image-edit": (10, 50), "sensenova": (4, 16), "ltx-2": (4, 8),
             "ltx-2.5": (4, 8), "seedvr2": (1, 1), "idol": (10, 100), "minimax-music3": (8, 30),
-            "moss-soundeffect": (10, 200), "sdxl": (10, 60),
+            "moss-soundeffect": (10, 200), "sdxl": (10, 60), "wd-tagger": (1, 1),
         }[self.family]
 
     def default_guidance(self, quality: bool = False) -> float:
@@ -191,6 +198,8 @@ class Model:
                     "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"]
         if f == "sdxl":
             return weights + ["tokenizer/*", "tokenizer_2/*", "scheduler/*.json", "model_index.json", "README.md"]
+        if f == "wd-tagger":
+            return ["model.onnx", "selected_tags.csv", "README.md"]
         if f == "moss-soundeffect":
             return weights + ["README.md", "model_index.json", "mlx/*.safetensors", "transformer/config.json",
                               "vae/config.json", "scheduler/*.json", "tokenizer/*"]
@@ -295,6 +304,12 @@ CATALOG: list[Model] = [
        repo="John6666/wai-nsfw-illustrious-sdxl-v150-sdxl", revision="dd4893626fc4d5559300c43a67b8ebe3375c469d",
        size_gb=6.9, memory_gb=24, license="FAIPL-1.0-SD", tags=("nsfw",),
        default_negative="bad quality, worst quality, worst detail, sketch, censor"),
+    # Not a generator: captions training pictures for train_lora / tag_images (Danbooru tags, what Illustrious reads).
+    _m(id="wd-tagger", name="WD EVA02-Large Tagger v3", family="wd-tagger",
+       detail="SmilingWolf's anime image tagger: Danbooru tags for a picture, to caption LoRA training pictures "
+              "(tag_images, train_lora). Runs on the CPU.",
+       repo="SmilingWolf/wd-eva02-large-tagger-v3", revision="b25b82a03f7282e41aa2f257a52c7583b710bd1c",
+       size_gb=1.3, memory_gb=4, license="Apache 2.0"),
     _m(id="moss-soundeffect", name="MOSS-SoundEffect", family="moss-soundeffect",
        detail="OpenMOSS's sound-effect model: a description becomes up to 30 s of sound. No music or speech.",
        repo="mlx-community/MOSS-SoundEffect-v2.0-bf16", revision="71a08a420dcac61b73fc1f721d56ac41078973bf",

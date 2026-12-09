@@ -93,6 +93,13 @@ public final class SDXLModel: PreviewingFamilyModel, LoRAAdaptable {
     public func conditioning(_ prompt: String) throws -> Conditioning {
         forgetPromptsIfLoRAsChanged()
         if let cached = promptCache[prompt] { return cached }
+        let result = try uncachedConditioning(prompt)
+        promptCache[prompt] = result
+        return result
+    }
+
+    /// A prompt's conditioning, encoded now and not kept (training: each shuffled caption is new).
+    public func uncachedConditioning(_ prompt: String) throws -> Conditioning {
         guard let tokenizer, let tokenizer2 else { throw PromptError.noTokenizer(modelPath) }
         let windows1 = tokenizer.windows(prompt)
         let windows2 = tokenizer2.windows(prompt)
@@ -105,7 +112,6 @@ public final class SDXLModel: PreviewingFamilyModel, LoRAAdaptable {
         }
         let result = Conditioning(context: concatenated(contexts, axis: 1), pooled: pooled!)
         eval(result.context, result.pooled)
-        promptCache[prompt] = result
         return result
     }
 

@@ -20,6 +20,7 @@ let package = Package(
             dependencies: [
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXOptimizers", package: "mlx-swift"),
             ],
             // SeedVR2's fixed text embedding, as mflux ships it.
             resources: [.copy("Resources/seedvr2_pos_emb.safetensors")],

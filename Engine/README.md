@@ -200,6 +200,41 @@ spelling, 722 UNet layers) went on whole, every key placed, in 0.3 s. diffusers 
 `k_proj` / `v_proj` LoRAs out (and finds no encoder layer at all in CLIP ViT-L unless the script
 drops a `text_model.` level its loader expects), so the reference adapts only their other layers.
 
+## Training a LoRA (SDXL)
+
+A `generate` whose `params` carry `train` trains a LoRA instead of making an image (`Training/`): `train.images`
+(each a `path` and a `caption`), `rank` (16), `alpha` (rank / 2), `learning_rate` (1e-4), `resolution` (1024),
+`trigger`, `shuffle_tags` / `keep_tokens` (on / 1), `min_snr_gamma` (5), and the request's `steps`, `seed` and
+`output` (the .safetensors to write). The loaded model is let go first; training loads its own SDXL with the
+UNet in bfloat16, and the VAE's encoder (`SDXLVAEEncoder`, the part text-to-image never loads).
+
+The pictures are each cropped to the aspect bucket nearest their shape (sides multiples of 64, about
+`resolution`² pixels, at most 2:1, EXIF orientation applied) and encoded once (the posterior's mean times the
+scaling factor). `TrainableLoRA` puts a `TrainableLoRALinear` on each linear layer of the UNet's transformers,
+722 in SDXL (the layers Kohya's `networks.lora` trains): its own weights frozen, `lora_down` (Kohya's uniform
+init) and `lora_up` (zeros) in float32, cast to the activations' precision in the pass. A step takes a
+picture (a new order each epoch), shuffles its caption's tags after the first, encodes it with the frozen CLIP
+encoders, noises the latents at a uniform timestep of the scaled-linear schedule, and backpropagates
+ε-prediction's MSE weighted by min-SNR (γ 5) through the UNet (`valueAndGrad`). AdamW with bias correction
+updates the LoRA (weight decay 0.01, linear warmup over 5% of the steps, then a cosine to a tenth of the rate).
+Phases `preparing` (`total` the pictures), `loading`, `training` (`total` the steps; each `progress` carries the
+smoothed `loss`), `saving`; `done` gives the path, the layers, the steps and the loss. The file is Kohya's
+layout (`lora_unet_` and the LDM names, `lora_down` / `lora_up` in float16, `alpha`) with Kohya's metadata
+(`ss_tag_frequency`, `modelspec.trigger_phrase`, …), which every SDXL tool and the engine itself read.
+
+`Reference/sdxl_train_reference.py` checks it against PyTorch, in float32 on the CPU: the VAE's encoder on the
+fixture's image, and one training step (PEFT's rank-4 LoRA on the same 722 layers of diffusers' UNet, random
+non-zero matrices, the fixture's prompt, timestep 500, min-SNR) with its loss and the gradients of 11 layers'
+matrices:
+
+```bash
+build/sdxl-venv/bin/python -I Engine/Reference/sdxl_train_reference.py build/fixtures/sdxl
+MLX_ENABLE_TF32=0 build/bin/turbo-engine verify build/fixtures/sdxl
+```
+
+On 9 December 2026 (M6): the latents within 1e-3 of the reference's scale (RMS < 1e-4), PEFT's 722 layers
+matched one for one, the loss equal to 1e-6 and every gradient within 2e-4 (RMS) of PyTorch's.
+
 ## Building
 
 Requires Xcode 26 (mlx-swift 0.32.2 asks for a Swift 6.3 toolchain) and a Mac with Apple silicon.

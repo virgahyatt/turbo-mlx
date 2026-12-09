@@ -31,6 +31,7 @@ class Job:
     phase: str | None = None
     step: int | None = None
     total: int | None = None
+    loss: float | None = None  # LoRA training: the smoothed loss
     result: dict[str, Any] | None = None
     error: str | None = None
     created: float = field(default_factory=time.time)
@@ -47,6 +48,8 @@ class Job:
             out["phase"] = self.phase
         if self.step is not None and self.total:
             out["progress"] = f"{self.step}/{self.total}"
+        if self.loss is not None and self.status == "running":
+            out["loss"] = self.loss
         if self.started:
             out["elapsed_seconds"] = round((self.finished or time.time()) - self.started, 1)
         if self.error:
@@ -157,6 +160,8 @@ class EngineManager:
             job.step, job.total = None, event.get("total")
         elif kind == "progress":
             job.step, job.total = event.get("step"), event.get("total")
+            if event.get("loss") is not None:
+                job.loss = event.get("loss")
         elif kind == "done":
             await self._finish(job, "done", result={k: v for k, v in event.items() if k not in ("event", "id")})
             return

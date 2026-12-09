@@ -105,6 +105,10 @@ public final class Engine {
             Memory.peakMemory = 0
             Memory.clearCache()
             if isCancelled(id) { throw GenerationError.cancelled }
+            if let train = params.train {
+                try trainLoRA(id: id, spec: spec, params: params, train: train, started: started)
+                return
+            }
             // A 3D object's settings are refused before anything loads.
             if spec.family == "idol" { try IdolError.validate(Self.meshRequest(params)) }
             // So are a song's and a sound effect's.
@@ -477,6 +481,48 @@ public final class Engine {
         return request
     }
 
+    // MARK: Training
+
+    /// Trains a LoRA (SDXL). The loaded model goes first: training loads its own copy (the UNet in bfloat16, the
+    /// VAE's encoder) and lets it go at the end. Phases preparing (`total` the pictures), loading, training
+    /// (`total` the steps; each `progress` carries the smoothed `loss`), saving; `done` gives the file's path,
+    /// the layers trained, the steps and the last smoothed loss.
+    private func trainLoRA(id: String, spec: ModelSpec, params: GenerationParams, train: TrainParams, started: Date) throws {
+        guard spec.family == "sdxl" else { throw EngineError.noTraining(spec.family) }
+        loaded = nil
+        Memory.clearCache()
+        Memory.cacheLimit = defaultCacheLimit
+        let result = try SDXLLoRATrainer.train(
+            modelPath: URL(fileURLWithPath: spec.path), params: params, train: train,
+            phase: { [self] name, total in
+                var fields: [String: Any] = ["id": id, "phase": name]
+                if let total { fields["total"] = total }
+                emitter.emit("phase", fields)
+            },
+            progress: { [self] step, total, loss in
+                var fields: [String: Any] = ["id": id, "step": step, "total": total]
+                if let loss, loss.isFinite { fields["loss"] = (Double(loss) * 10000).rounded() / 10000 }
+                emitter.emit("progress", fields)
+            },
+            log: { [self] line in emitter.log(line) },
+            isCancelled: { [self] in isCancelled(id) }
+        )
+        guard result.loss.isFinite else { throw EngineError.trainingDiverged }
+        let seconds = Date().timeIntervalSince(started)
+        emitter.log(String(format: "[turbo] trained %d layers for %d steps in %.0f s, loss %.4f", result.layers, result.steps,
+                           seconds, result.loss))
+        emitter.emit("done", [
+            "id": id,
+            "path": params.output,
+            "seed": params.seed,
+            "layers": result.layers,
+            "steps": result.steps,
+            "loss": (Double(result.loss) * 10000).rounded() / 10000,
+            "seconds": (seconds * 100).rounded() / 100,
+            "peak_memory": Memory.peakMemory,
+        ])
+    }
+
     // MARK: LoRAs
 
     /// Puts the request's LoRAs on the model (and takes off those it no longer has). A family that
@@ -543,12 +589,16 @@ public enum EngineError: LocalizedError {
     case unsupportedFamily(String)
     case missingTextEncoder(String)
     case noLoRAs(String)
+    case noTraining(String)
+    case trainingDiverged
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedFamily(let family): "The native engine does not run the \(family) family."
         case .missingTextEncoder(let family): "The \(family) model needs the path of its text encoder."
         case .noLoRAs(let family): "The \(family) family does not take LoRAs."
+        case .noTraining(let family): "LoRA training is not available for the \(family) family yet (SDXL only)."
+        case .trainingDiverged: "Training diverged (the loss is not a number): try a lower learning rate."
         }
     }
 }
