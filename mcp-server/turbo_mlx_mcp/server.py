@@ -8,6 +8,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import hashlib
 import hmac
 import json
 import logging
@@ -71,10 +72,10 @@ mcp = MCPServer(
         "(video, songs, big models) may outlast the call: the tool then returns a job_id; poll get_job(job_id). "
         "A finished generation returns just its link (get_job with details=true adds the seed, size and timings); results "
         "and uploads are deleted after a few days (TURBO_KEEP_DAYS), so download what should be kept. To change an existing picture use "
-        "edit_image. Input pictures may be URLs of earlier results, http(s) URLs, data: URIs or base64; a picture "
-        "pasted into the chat must first be uploaded from its file: POST the bytes to /upload on this server with the "
-        "same Authorization header (curl --data-binary @file.png -H 'Authorization: Bearer ...' <server>/upload), "
-        "which returns {\"url\": ...}."
+        "edit_image. Input pictures may be URLs of earlier results or http(s) URLs. A local file, or a picture "
+        "pasted into the chat, must first be uploaded from its file with this server's upload.sh script "
+        "(./upload.sh picture.jpg prints the link to pass, and the picture's width x height; get the script once "
+        "with: curl -so upload.sh <server>/upload.sh && chmod +x upload.sh). Never send pictures as base64."
     ),
 )
 
@@ -92,17 +93,21 @@ def _file_url(path: str | Path) -> str:
     return f"{cfg.public_url.rstrip('/')}/files/{Path(path).name}"
 
 
-def _upload_command(file: str = "/path/to/picture.png") -> str:
-    """The exact command a client runs to upload a local picture to this server (its own address, so clients
-    never need it hard-coded). The token is the client's copy of TURBO_MCP_TOKEN."""
-    auth = ' -H "Authorization: Bearer $(cat ~/.config/turbo-mlx-mcp/token)"' if cfg.token else ""
-    return f'curl -s --data-binary @"{file}"{auth} {cfg.public_url.rstrip("/")}/upload'
+UPLOAD_SCRIPT = Path(__file__).with_name("upload.sh")
+
+
+def _upload_command(file: str = "picture.jpg") -> str:
+    """How a client uploads a local picture: this server's upload.sh, which reads the token itself (so agents
+    never handle it) and prints the link and the picture's size. Includes how to fetch the script once."""
+    base = cfg.public_url.rstrip("/")
+    return (f'./upload.sh "{file}"   (prints the link and the picture\'s width x height; if ./upload.sh is missing, '
+            f'get it once with: curl -so upload.sh {base}/upload.sh && chmod +x upload.sh)')
 
 
 def _not_uploaded(ref: str) -> ValueError:
     file = ref[1:] if ref.startswith("@") else ref  # OpenCode's file-mention marker is not part of the name
     return ValueError(f"{ref!r} is a file on your machine, which this server cannot read. Upload it first with: "
-                      f"{_upload_command(file)}  -- then pass the \"url\" it returns.")
+                      f"{_upload_command(file)}  -- then pass the link it prints.")
 
 
 def _low_memory() -> bool:
@@ -385,7 +390,7 @@ async def list_models(media: Annotated[Literal["image", "video", "audio", "3d"] 
         })
     host = engine.info or {}
     text = json.dumps({"device": host.get("device"), "memory_gb": round(host.get("memory", 0) / 2**30) or None,
-                       "upload_local_picture": _upload_command() + "   (returns {\"url\": ...} to pass as image)",
+                       "upload_local_picture": _upload_command(),
                        "models": rows}, indent=1)
     return CallToolResult(content=[TextContent(type="text", text=text)])
 
@@ -553,7 +558,8 @@ async def edit_image(
 ) -> CallToolResult:
     """Edits a picture as the instruction says (change colours, hair, clothes, background, add or remove things)
     and returns the new PNG's link. A local file or a picture pasted into the chat cannot be sent directly: upload the file
-    with the `upload_local_picture` command list_models gives, then pass the URL it returns. Don't send base64."""
+    with ./upload.sh (see `upload_local_picture` in list_models), then pass the link it prints; use the width x height
+    it prints to keep the aspect ratio. Don't send base64."""
     return await generate_image(
         prompt=instruction, ctx=ctx, model=model, width=width or 1024, height=height or 1024, steps=steps,
         reference_images=[image] + (extra_images or []), seed=seed, wait_seconds=wait_seconds,
@@ -747,21 +753,64 @@ async def health(_request: Request) -> Response:
                          "running": [j.id for j in engine.jobs.values() if j.status == "running"]})
 
 
+UPLOAD_TYPES = (".png", ".jpg", ".webp", ".heic")
+
+
+def _image_size(path: Path) -> tuple[int, int] | None:
+    done = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)],
+                          capture_output=True, text=True)
+    w, h = (re.search(rf"{k}: (\d+)", done.stdout) for k in ("pixelWidth", "pixelHeight"))
+    return (int(w.group(1)), int(h.group(1))) if done.returncode == 0 and w and h else None
+
+
+def _store_upload(data: bytes) -> dict[str, Any]:
+    """Saves an uploaded picture and describes it. The name carries the content's hash, so sending the same
+    picture again returns the existing link (its age is reset). Formats the engine can't read (GIF, TIFF, BMP,
+    AVIF...) are converted to PNG with sips; anything sips can't read is refused."""
+    digest = hashlib.sha256(data).hexdigest()[:32]
+    for old in cfg.output_dir.glob(f"upload-*-{digest}.*"):
+        if old.suffix in UPLOAD_TYPES and (size := _image_size(old)):
+            old.touch()
+            return {"url": _file_url(old), "file": old.name, "width": size[0], "height": size[1]}
+    stem = f"upload-{time.strftime('%Y%m%d-%H%M%S')}-{digest}"
+    ext = _guess_ext(data)
+    known = data.startswith(b"\x89PNG") or data[:3] == b"\xff\xd8\xff" or ext in (".webp", ".heic")
+    path = cfg.output_dir / f"{stem}{ext if known else '.src'}"
+    path.write_bytes(data)
+    if not known:
+        png = path.with_suffix(".png")
+        subprocess.run(["/usr/bin/sips", "-s", "format", "png", str(path), "--out", str(png)], capture_output=True)
+        path.unlink()
+        path = png
+    size = _image_size(path) if path.is_file() else None
+    if size is None:
+        path.unlink(missing_ok=True)
+        raise ValueError("not a picture this server can read (PNG, JPEG, WebP, HEIC, GIF, TIFF, BMP...)")
+    return {"url": _file_url(path), "file": path.name, "width": size[0], "height": size[1]}
+
+
 @mcp.custom_route("/upload", methods=["POST"])
 async def upload(request: Request) -> Response:
-    """Stores a picture sent as the raw request body (curl --data-binary @pic.png) and returns its URL, for use as
-    an input to edit_image, upscale_image, generate_video or image_to_3d."""
+    """Stores a picture sent as the raw request body (upload.sh, or curl --data-binary @pic.png) and returns
+    {"url", "file", "width", "height"}, for use as an input to edit_image, upscale_image, generate_video or
+    image_to_3d."""
     data = await request.body()
     if not data:
         return JSONResponse({"error": "send the picture as the request body"}, status_code=400)
     if len(data) > MAX_INPUT_BYTES:
         return JSONResponse({"error": "larger than 64 MB"}, status_code=413)
-    ext = _guess_ext(data)
-    if not (data.startswith(b"\x89PNG") or data[:3] == b"\xff\xd8\xff" or data[:4] == b"RIFF" or ext == ".heic"):
-        return JSONResponse({"error": "not a PNG, JPEG, WebP or HEIC picture"}, status_code=415)
-    path = cfg.output_dir / f"upload-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(16).hex()}{ext}"
-    path.write_bytes(data)
-    return JSONResponse({"url": _file_url(path)})
+    try:
+        return JSONResponse(await asyncio.to_thread(_store_upload, data))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=415)
+
+
+@mcp.custom_route("/upload.sh", methods=["GET"])
+async def upload_script(_request: Request) -> Response:
+    """The client upload script with this server's address filled in (it holds no secret)."""
+    script = UPLOAD_SCRIPT.read_text().replace("@SERVER_URL@", cfg.public_url.rstrip("/"))
+    return Response(script, media_type="text/x-shellscript",
+                    headers={"Content-Disposition": 'attachment; filename="upload.sh"'})
 
 
 @mcp.custom_route("/files/{name}", methods=["GET"])
@@ -774,14 +823,14 @@ async def files(request: Request) -> Response:
 
 
 class BearerAuth:
-    """Requires `Authorization: Bearer <token>` on everything but /health and /files (whose names are
-    unguessable: they carry the job's 128-bit id)."""
+    """Requires `Authorization: Bearer <token>` on everything but /health, /upload.sh (no secret in it) and
+    /files (whose names are unguessable: they carry the job's 128-bit id or the upload's hash)."""
 
     def __init__(self, app, token: str):
         self.app, self.token = app, token.encode()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not scope["path"].startswith(("/health", "/files/")):
+        if scope["type"] == "http" and not (scope["path"].startswith(("/health", "/files/")) or scope["path"] == "/upload.sh"):
             headers = dict(scope.get("headers") or [])
             given = headers.get(b"authorization", b"")
             if not hmac.compare_digest(given, b"Bearer " + self.token):

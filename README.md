@@ -114,12 +114,23 @@ to also get a preview inline: a JPEG of at most 1024 px (a video's first frame),
 message limit of standard MCP clients. The link is always the full-quality file.
 
 Input pictures can be http(s) URLs, `data:` URIs, base64, or the URL of an earlier result from this server
-(so a client can generate, then edit or upscale the result). To use a local file, upload it first; the
-response's `url` can then be passed to any tool:
+(so a client can generate, then edit or upscale the result). To use a local file, upload it with the
+server's own `upload.sh`, fetched once into the client's working folder (it has the server's address
+filled in and holds no secret):
 
 ```bash
-curl --data-binary @picture.png -H "Authorization: Bearer YOUR_TOKEN" http://192.168.1.20:8765/upload
+curl -so upload.sh http://192.168.1.20:8765/upload.sh && chmod +x upload.sh
+./upload.sh picture.jpg @other.png
+# http://192.168.1.20:8765/files/upload-20261209-....jpg 1536x1024 picture.jpg
+# http://192.168.1.20:8765/files/upload-20261209-....png 1024x1024 other.png
 ```
+
+Each line is the link to pass to any tool, the picture's size (to keep its aspect ratio in `edit_image`)
+and the local name. The script reads the token from `$TURBO_MCP_TOKEN` or `~/.config/turbo-mlx-mcp/token`
+and never prints it, so an agent never handles it; a leading `@` (a chat file mention) is ignored.
+Sending the same picture again returns the same link; GIF, TIFF, BMP and other formats `sips` reads are
+converted to PNG. Without the script: `curl --data-binary @picture.png -H "Authorization: Bearer YOUR_TOKEN"
+http://192.168.1.20:8765/upload` returns `{"url", "file", "width", "height"}`.
 
 A picture pasted into a chat client is only in the language model's context and can't be passed to the
 tools; the agent has to upload its file as above. The GPU runs one job at a time; others queue.
