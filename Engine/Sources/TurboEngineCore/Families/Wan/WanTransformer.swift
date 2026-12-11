@@ -291,10 +291,11 @@ public final class WanTransformer: Module {
         }
     }
 
-    /// The weights' dtype the projections run in (the scales' for a quantized layer).
+    /// The dtype the projections run in: the checkpoint's floating-point dtype as `keys` cast it (bf16), read off the
+    /// output modulation, which neither quantization nor a LoRA ever replaces (a LoRA-wrapped quantized layer's
+    /// `weight` is its packed uint32).
     public var computeType: DType {
-        if let quantized = blocks.first?.attn1.toQ as? QuantizedLinear { return quantized.scales.dtype }
-        return blocks.first?.attn1.toQ.weight.dtype ?? .bfloat16
+        scaleShiftTable.dtype.isFloatingPoint ? scaleShiftTable.dtype : .bfloat16
     }
 
     /// `text_embedder` on the umT5 states [B, 512, 4096] (zeros past the prompt): [B, 512, dim] in the weights' dtype.
