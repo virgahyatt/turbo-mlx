@@ -45,8 +45,16 @@ class Model:
         return self.family in ("ltx-2", "ltx-2.5")
 
     @property
+    def is_wan(self) -> bool:
+        return self.family == "wan-2.2"
+
+    @property
+    def is_video(self) -> bool:
+        return self.is_ltx or self.is_wan
+
+    @property
     def media(self) -> str:
-        if self.is_ltx:
+        if self.is_video:
             return VIDEO
         if self.family == "idol":
             return MODEL3D
@@ -66,7 +74,7 @@ class Model:
 
     @property
     def takes_reference_image(self) -> bool:
-        return self.is_ltx or self.family in (
+        return self.is_video or self.family in (
             "flux2-klein", "flux3-klein", "qwen-image-edit", "sensenova", "seedvr2", "idol",
         )
 
@@ -96,7 +104,8 @@ class Model:
 
     @property
     def supports_guidance(self) -> bool:
-        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "moss-soundeffect", "sdxl"):
+        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "moss-soundeffect", "sdxl",
+                           "wan-2.2"):
             return True
         if self.family in ("flux2-klein", "flux3-klein"):
             return self.is_klein_base
@@ -116,7 +125,7 @@ class Model:
         return {
             "ming": 12, "z-image-turbo": 9, "flux2-klein": 50 if self.is_klein_base else 4,
             "flux3-klein": 50 if self.is_klein_base else 16, "moss-image": 50, "qwen-image": 20,
-            "qwen-image-edit": 20, "sensenova": 8, "ltx-2": 8, "ltx-2.5": 8, "seedvr2": 1, "idol": 50,
+            "qwen-image-edit": 20, "sensenova": 8, "ltx-2": 8, "ltx-2.5": 8, "wan-2.2": 40, "seedvr2": 1, "idol": 50,
             "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28, "wd-tagger": 1,
         }[self.family]
 
@@ -127,7 +136,7 @@ class Model:
             "ming": (4, 40), "z-image-turbo": (4, 20), "flux2-klein": (10, 60) if self.is_klein_base else (2, 12),
             "flux3-klein": (10, 60) if self.is_klein_base else (4, 32), "moss-image": (10, 60),
             "qwen-image": (10, 50), "qwen-image-edit": (10, 50), "sensenova": (4, 16), "ltx-2": (4, 8),
-            "ltx-2.5": (4, 8), "seedvr2": (1, 1), "idol": (10, 100), "minimax-music3": (8, 30),
+            "ltx-2.5": (4, 8), "wan-2.2": (4, 50), "seedvr2": (1, 1), "idol": (10, 100), "minimax-music3": (8, 30),
             "moss-soundeffect": (10, 200), "sdxl": (10, 60), "wd-tagger": (1, 1),
         }[self.family]
 
@@ -140,6 +149,8 @@ class Model:
             return 3.0
         if self.family == "sdxl":
             return 6.0
+        if self.family == "wan-2.2":
+            return 3.5
         if self.family in ("qwen-image", "qwen-image-edit", "moss-soundeffect") or self.is_klein_base:
             return 4.0
         return 1.0
@@ -185,6 +196,10 @@ class Model:
                     "vae_decoder_conv.safetensors", "vae_encoder_conv.safetensors", "audio_vae.safetensors",
                     "vocoder.safetensors", "spatial_upscaler_x2_v1_0.safetensors",
                     "spatial_upscaler_x2_v1_0_config.json"]
+        if f == "wan-2.2":
+            # The two experts in fp16 (Comfy-Org's repack of the official weights; the rest comes with the companion).
+            return ["split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp16.safetensors",
+                    "split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp16.safetensors"]
         if f == "seedvr2":
             return ["README.md", "seedvr2_ema_3b_fp16.safetensors", "ema_vae_fp16.safetensors"]
         if f == "sensenova":
@@ -212,6 +227,14 @@ class Model:
 
     @property
     def companion(self) -> Companion | None:
+        if self.family == "wan-2.2":
+            # umT5-XXL, its tokenizer, the VAE and the configs from the official diffusers release (its experts are
+            # float32, 114 GB, so they come from the fp16 repack instead).
+            return Companion(
+                repo="Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+                revision="596658fd9ca6b7b71d5057529bbf319ecbc61d74",
+                patterns=("text_encoder/*", "tokenizer/*", "vae/*", "model_index.json", "transformer/config.json", "README.md"),
+            )
         if self.family == "ltx-2":
             return Companion(
                 repo="mlx-community/gemma-3-12b-it-4bit",
@@ -272,6 +295,14 @@ CATALOG: list[Model] = [
               "Gated repo: accept the licence on Hugging Face and set HF_TOKEN.",
        repo="dgrauet/ltx-2.5-mlx-q4", revision="e9a20add8c5937fcab635fb8e7a52926487a5776",
        size_gb=28.8, memory_gb=32, license="LTX-2 Community"),
+    _m(id="wan2.2-i2v-a14b", name="Wan 2.2 I2V A14B (8-bit)", family="wan-2.2", quantize=8,
+       detail="Wan-AI's image-to-video model: animates a first frame (optionally to a last one) at 16 fps, no sound; "
+              "strong motion and anime. Slow: 40 steps with two 14B experts.",
+       repo="Comfy-Org/Wan_2.2_ComfyUI_Repackaged", revision="5df3a4a3ed0628002308022198249dbbbd045d09",
+       size_gb=69.1, memory_gb=64, license="Apache 2.0",
+       default_negative="色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，"
+                        "残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，"
+                        "三条腿，背景人很多，倒着走"),
     _m(id="qwen-image-2512", name="Qwen-Image 2512", family="qwen-image",
        detail="Alibaba's 20B model: rich scenes and long text inside the image. Thorough but slow: 20 steps.",
        repo="mflux-community/qwen-image-2512-mflux-q4", revision="f30c76ff30977000ffdc27fafdd4516bb1c3b44e",

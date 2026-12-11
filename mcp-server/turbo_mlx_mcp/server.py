@@ -622,39 +622,59 @@ async def edit_image(
 async def generate_video(
     prompt: Annotated[str, Field(description="The clip, its motion and its sound.")],
     ctx: Context,
-    model: Annotated[str | None, Field(description="ltx-2.3-q4, ltx-2.3-q8 or ltx-2.5-q4; default: the first downloaded.")] = None,
-    width: Annotated[int, Field(ge=256, le=2048, description="Snapped to a multiple of 64.")] = 768,
-    height: Annotated[int, Field(ge=256, le=2048, description="Snapped to a multiple of 64.")] = 512,
-    seconds: Annotated[float, Field(ge=1, le=10)] = 5.0,
-    fps: Literal[24, 25, 30] = 24,
+    model: Annotated[str | None, Field(description="ltx-2.3-q4, ltx-2.3-q8, ltx-2.5-q4 (with sound) or wan2.2-i2v-a14b (animates "
+                                                   "first_frame, 16 fps, no sound); default: the first downloaded.")] = None,
+    width: Annotated[int, Field(ge=256, le=2048, description="Snapped to a multiple of 64 (Wan 2.2: of 16).")] = 768,
+    height: Annotated[int, Field(ge=256, le=2048, description="Snapped to a multiple of 64 (Wan 2.2: of 16).")] = 512,
+    seconds: Annotated[float, Field(ge=1, le=10, description="Wan 2.2: at most 7.5 s.")] = 5.0,
+    fps: Annotated[Literal[16, 24, 25, 30], Field(description="LTX: 24, 25 or 30. Wan 2.2 always makes 16.")] = 24,
     first_frame: Annotated[str | None, Field(description="Image the clip starts from: the URL (or file name) of an earlier result or upload from this server, used in place: never download and re-upload it; or another URL.")] = None,
     last_frame: Annotated[str | None, Field(description="Image the clip ends on (same forms as first_frame).")] = None,
     quality: Annotated[bool, Field(description="Full guided pipeline: slower, better (needs include_quality download).")] = False,
     auto_duration: Annotated[bool, Field(description="LTX-2.5 only: let the model pick the length, up to `seconds`.")] = False,
-    steps: Annotated[int | None, Field(description="First-stage steps; default 8 (30 with quality).")] = None,
-    guidance: Annotated[float | None, Field(description="With quality only: video CFG (default 3).")] = None,
-    negative_prompt: Annotated[str | None, Field(description="With quality only.")] = None,
+    steps: Annotated[int | None, Field(description="LTX: first-stage steps, default 8 (30 with quality). Wan 2.2: default 40.")] = None,
+    guidance: Annotated[float | None, Field(description="LTX with quality: video CFG (default 3). Wan 2.2: CFG (default 3.5).")] = None,
+    negative_prompt: Annotated[str | None, Field(description="LTX with quality, and Wan 2.2.")] = None,
     loras: LoraArg = None,
     seed: SeedArg = None,
     wait_seconds: WaitArg = None,
     include_image: IncludeImageArg = False,
 ) -> CallToolResult:
-    """Generates a video clip with sound (MP4, H.264) with LTX-2; returns its link."""
+    """Generates a video clip (MP4, H.264) with LTX-2 (with sound) or Wan 2.2 (from a first frame, silent); returns its
+    link."""
     try:
         m = _resolve_model(model, catalog.VIDEO)
         _require_installed(m, quality)
-        params: dict[str, Any] = {
-            "prompt": prompt, "seed": seed, "steps": _check_steps(m, steps, quality),
-            "width": _snap(width, 64), "height": _snap(height, 64),
-            "frames": int(round(seconds * fps / 8)) * 8 + 1, "fps": float(fps),
-            "guidance": guidance if quality and guidance is not None else m.default_guidance(quality),
-        }
-        if quality:
-            params["quality"] = True
-            if negative_prompt:
-                params["negative_prompt"] = negative_prompt
-        if auto_duration and m.family == "ltx-2.5":
-            params["auto_duration"] = True
+        if m.is_wan:
+            # Wan 2.2: 16 fps, 4k + 1 frames (5 to 121), sides multiples of 16 within 1280 x 704 pixels, a first frame.
+            if not first_frame:
+                raise ValueError(f"{m.id} animates a picture: pass first_frame")
+            if quality or auto_duration:
+                raise ValueError(f"{m.id} has no quality or auto_duration mode")
+            w, h = _snap(width, 16), _snap(height, 16)
+            if w * h > 1280 * 704:
+                raise ValueError(f"{m.id} makes at most 1280 x 704 pixels (921,600); {w} x {h} is more")
+            params: dict[str, Any] = {
+                "prompt": prompt, "seed": seed, "steps": _check_steps(m, steps),
+                "width": w, "height": h, "frames": min(121, int(round(seconds * 16 / 4)) * 4 + 1), "fps": 16.0,
+                "guidance": guidance if guidance is not None else m.default_guidance(),
+                "negative_prompt": negative_prompt or m.default_negative,
+            }
+        else:
+            if fps == 16:
+                raise ValueError(f"{m.id} makes 24, 25 or 30 fps")
+            params = {
+                "prompt": prompt, "seed": seed, "steps": _check_steps(m, steps, quality),
+                "width": _snap(width, 64), "height": _snap(height, 64),
+                "frames": int(round(seconds * fps / 8)) * 8 + 1, "fps": float(fps),
+                "guidance": guidance if quality and guidance is not None else m.default_guidance(quality),
+            }
+            if quality:
+                params["quality"] = True
+                if negative_prompt:
+                    params["negative_prompt"] = negative_prompt
+            if auto_duration and m.family == "ltx-2.5":
+                params["auto_duration"] = True
         if first_frame:
             params["image"] = _input_image(first_frame)
         if last_frame:

@@ -41,6 +41,9 @@ Sources/TurboEngineCore/      protocol, mflux checkpoint loading, PNG output, th
                               transformer, the video VAE (tiled decode, image encoder), the ×2
                               latent upsampler, the audio VAE and the 48 kHz vocoder, the
                               distilled two-stage pipeline
+  Families/Wan/               Wan 2.2 I2V-A14B: umT5-XXL (and its Unigram tokenizer in Tokenizer/), the two 14B
+                              experts (either naming: Comfy-Org's fp16 repack or diffusers'), quantized on loading,
+                              Wan 2.1's causal 3D VAE run chunk by chunk with its frame cache, the UniPC sampler
   Families/MiniMaxMusic3/     MiniMax-Music3: the official prompt rules in Python's string
                               semantics, Qwen3-8B with a key-value cache and the RVQ depth decoder
                               drawing the frames with guidance (mlx-audio's keys), the condition

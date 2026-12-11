@@ -120,7 +120,7 @@ extension PreviewingFamilyModel {
 /// Loads the model a spec names, by family.
 public enum FamilyLoader {
     /// Families this engine implements, as the app names them.
-    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "seedvr2", "idol", "minimax-music3", "moss-soundeffect", "sdxl"]
+    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "wan-2.2", "seedvr2", "idol", "minimax-music3", "moss-soundeffect", "sdxl"]
 
     public static func load(_ spec: ModelSpec, loadTokenizer: Bool = true) throws -> FamilyModel {
         let root = URL(fileURLWithPath: spec.path)
@@ -157,6 +157,11 @@ public enum FamilyLoader {
             // LTX-2.5 packs carry their text encoder; LTX-2.3 needs the Gemma 3 folder.
             if spec.textEncoderPath == nil, !LTXVideoModel.hasOwnTextEncoder(root) { throw EngineError.missingTextEncoder(spec.family) }
             return try LTXVideoModel(pack: root, textEncoder: spec.textEncoderPath.map { URL(fileURLWithPath: $0) }, loadTokenizer: loadTokenizer)
+        case "wan-2.2":
+            // The experts (quantized on loading, 8 bits unless the spec says) and, as the companion, the diffusers
+            // release's text encoder, tokenizer and VAE.
+            return try WanVideoModel(folder: root, support: spec.textEncoderPath.map { URL(fileURLWithPath: $0) },
+                                     quantize: spec.quantize ?? 8, loadTokenizer: loadTokenizer)
         default:
             throw EngineError.unsupportedFamily(spec.family)
         }
