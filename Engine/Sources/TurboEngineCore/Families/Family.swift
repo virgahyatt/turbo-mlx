@@ -36,6 +36,8 @@ public struct FamilyRequest {
     /// LTX-2: the full pipeline (the dev transformer with guidance in stage 1, `LTXFullPipeline`)
     /// instead of the distilled one; `steps` are then stage 1's, `guidance` the video's CFG.
     public var quality = false
+    /// Wan 2.2: "unipc" (nil: the default) or "euler".
+    public var sampler: String?
     /// Idol: the Gaussians to make, and the picture's kind ("synthetic" or "real").
     public var gaussians: Int?
     public var mode: String?

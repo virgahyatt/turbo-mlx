@@ -11,6 +11,15 @@ public protocol LoRAAdaptable: AnyObject {
     var adaptedModule: Module? { get }
 }
 
+/// A family whose LoRAs go on more than one module (Wan 2.2's two experts): it sorts the files between its
+/// `LoRAAdapters` itself. The engine asks it before `LoRAAdaptable`.
+public protocol LoRAAdaptableSet: AnyObject {
+    /// What the model carries, in the order given.
+    var loraSpecs: [LoRASpec] { get }
+    /// Puts exactly `specs` on the model; a line per file and module for the log.
+    func setLoRAs(_ specs: [LoRASpec]) throws -> [String]
+}
+
 /// One LoRA file and how strongly it applies (1: as trained).
 public struct LoRASpec: Decodable, Equatable, Sendable {
     public let path: String
@@ -289,9 +298,11 @@ public final class LoRAAdapters {
             }
             if let alpha = part.alpha { up = up * (alpha / Float(rank)) }
             var (downT, upT) = (down.T, up.T)
-            if matchPrecision, linear.weight.dtype.isFloatingPoint {
-                downT = downT.asType(linear.weight.dtype)
-                upT = upT.asType(linear.weight.dtype)
+            // A quantized layer computes in its scales' dtype (its packed weight is integers).
+            let layerType = (linear as? QuantizedLinear)?.scales.dtype ?? linear.weight.dtype
+            if matchPrecision, layerType.isFloatingPoint {
+                downT = downT.asType(layerType)
+                upT = upT.asType(layerType)
             }
             adapters[path] = LoRADelta(down: downT, up: upT, scale: Float(spec.scale))
         }

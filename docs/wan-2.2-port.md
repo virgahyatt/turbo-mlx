@@ -1,6 +1,7 @@
 # Wan 2.2 I2V-A14B port
 
-Status: written, not yet built or run. The Mac Studio is the only machine that can build the engine (it needs
+Status: builds and runs on the Mac Studio (832 × 480, 33 frames, 20 steps: 27.7 min, 58.6 GB peak). LoRAs:
+written, not yet built. The Mac Studio is the only machine that can build the engine (it needs
 Xcode for MLX's Metal shaders) and hold the model.
 
 ## What it is
@@ -33,6 +34,8 @@ bf16 (11 GB) and goes after the prompts with Save memory.
 2. Parity, as the other families have it: a `verify-wan` fixture from mlx-video (or diffusers) for umT5's states,
    one transformer block and the full forward at a small size, the VAE's encode and decode of a short clip.
 3. A first clip at 832 × 480, 33 frames, then 81; measure time and peak memory, set `memory_gb`.
-4. LoRAs: the lightx2v 4-step LoRAs (in the same Comfy-Org repo, official naming) with `WanScheduler(solver:
-   .euler)` and guidance 1, which should bring a clip from ~40 transformer passes × 2 down to 4.
+4. LoRAs (written): the `wan` table renames official, diffusers and Kohya keys onto the port's layers (all 1,200
+   keys of lightx2v's files resolve, 400 layers); a file named `*high_noise*` goes on the high-noise expert, `*low_noise*`
+   on the low-noise one, others on both; adapters are cast to the quantized layers' compute dtype. For lightx2v's
+   4-step pair: `generate_video(..., loras=[both], steps=4, guidance=1, sampler="euler")`.
 5. Then Wan 2.2 Animate (character + motion video).

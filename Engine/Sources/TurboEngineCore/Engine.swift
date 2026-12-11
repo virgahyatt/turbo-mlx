@@ -162,6 +162,7 @@ public final class Engine {
                 request.autoDuration = params.autoDuration ?? false
                 request.quality = params.quality ?? false
                 request.lastImagePath = params.lastImage
+                request.sampler = params.sampler
                 try generateVideo(video, request: request, id: id, spec: spec, params: params, started: started)
                 return
             }
@@ -211,7 +212,7 @@ public final class Engine {
                 "height": image.height,
             ]
             if let negativePrompt { metadata["negative_prompt"] = negativePrompt }
-            if let loras = (model as? LoRAAdaptable)?.loras.specs, !loras.isEmpty {
+            if let loras = Self.loraSpecs(of: model), !loras.isEmpty {
                 metadata["loras"] = loras.map { ["name": $0.name, "scale": $0.scale] as [String: Any] }
             }
             if request.halfPrecision { metadata["precision"] = "bf16" }
@@ -305,7 +306,7 @@ public final class Engine {
                 "prompt": params.prompt,
                 "seed": params.seed,
             ]
-            if let loras = (model as? LoRAAdaptable)?.loras.specs, !loras.isEmpty {
+            if let loras = Self.loraSpecs(of: model), !loras.isEmpty {
                 metadata["loras"] = loras.map { ["name": $0.name, "scale": $0.scale] as [String: Any] }
             }
             if request.quality {
@@ -528,15 +529,24 @@ public final class Engine {
     /// Puts the request's LoRAs on the model (and takes off those it no longer has). A family that
     /// takes none refuses a request with some.
     private func applyLoRAs(_ specs: [LoRASpec], to model: FamilyModel, spec: ModelSpec) throws {
-        guard let adaptable = model as? LoRAAdaptable else {
+        let started = Date()
+        let lines: [String]
+        if let set = model as? LoRAAdaptableSet {
+            lines = try set.setLoRAs(specs)
+        } else if let adaptable = model as? LoRAAdaptable {
+            lines = try adaptable.loras.set(specs, on: adaptable.adaptedModule)
+        } else {
             if !specs.isEmpty { throw EngineError.noLoRAs(spec.family) }
             return
         }
-        let started = Date()
-        let lines = try adaptable.loras.set(specs, on: adaptable.adaptedModule)
         guard !lines.isEmpty else { return }
         for line in lines { emitter.log(line) }
         emitter.log("[turbo] LoRAs set in \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
+    }
+
+    /// The LoRAs a model carries, for the output's metadata.
+    static func loraSpecs(of model: FamilyModel) -> [LoRASpec]? {
+        (model as? LoRAAdaptableSet)?.loraSpecs ?? (model as? LoRAAdaptable)?.loras.specs
     }
 
     // MARK: Previews

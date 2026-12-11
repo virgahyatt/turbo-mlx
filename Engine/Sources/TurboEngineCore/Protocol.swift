@@ -68,6 +68,9 @@ public struct GenerationParams: Decodable {
     public let loras: [LoRASpec]?
     /// LTX-2: the full pipeline, guided, with the pack's dev transformer (`FamilyRequest.quality`).
     public let quality: Bool?
+    /// Wan 2.2: the sampler, "unipc" (the official one, the default) or "euler" (for few-step distilled LoRAs such
+    /// as lightx2v's).
+    public let sampler: String?
     /// Idol: how many Gaussians to make (32,768 to 1,048,576, a multiple of 32), and how the picture was made:
     /// "synthetic" (a render or a generated picture, cropped tight) or "real" (a photo, cropped looser).
     public let numGaussians: Int?

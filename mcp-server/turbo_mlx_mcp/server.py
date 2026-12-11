@@ -632,6 +632,8 @@ async def generate_video(
     last_frame: Annotated[str | None, Field(description="Image the clip ends on (same forms as first_frame).")] = None,
     quality: Annotated[bool, Field(description="Full guided pipeline: slower, better (needs include_quality download).")] = False,
     auto_duration: Annotated[bool, Field(description="LTX-2.5 only: let the model pick the length, up to `seconds`.")] = False,
+    sampler: Annotated[Literal["unipc", "euler"] | None, Field(description="Wan 2.2 only: unipc (default) or euler, for "
+                                                                         "few-step LoRAs such as lightx2v's (with steps=4, guidance=1).")] = None,
     steps: Annotated[int | None, Field(description="LTX: first-stage steps, default 8 (30 with quality). Wan 2.2: default 40.")] = None,
     guidance: Annotated[float | None, Field(description="LTX with quality: video CFG (default 3). Wan 2.2: CFG (default 3.5).")] = None,
     negative_prompt: Annotated[str | None, Field(description="LTX with quality, and Wan 2.2.")] = None,
@@ -660,9 +662,13 @@ async def generate_video(
                 "guidance": guidance if guidance is not None else m.default_guidance(),
                 "negative_prompt": negative_prompt or m.default_negative,
             }
+            if sampler:
+                params["sampler"] = sampler
         else:
             if fps == 16:
                 raise ValueError(f"{m.id} makes 24, 25 or 30 fps")
+            if sampler:
+                raise ValueError(f"{m.id} has no sampler choice (Wan 2.2 only)")
             params = {
                 "prompt": prompt, "seed": seed, "steps": _check_steps(m, steps, quality),
                 "width": _snap(width, 64), "height": _snap(height, 64),

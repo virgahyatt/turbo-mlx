@@ -91,6 +91,10 @@ def _guess_base(keys: Iterable[str]) -> str | None:
         return "sdxl" if "text_encoder_2" in joined or "lora_te2_" in joined else "sd-or-sdxl"
     if "audio_attn" in joined or "audio_ff" in joined or "video_to_audio" in joined:
         return "ltx-2"
+    # Wan 2.x: `blocks.N.self_attn` / `cross_attn` (official naming) or `blocks.N.attn2` with `ffn.net` (diffusers').
+    if re.search(r"(?<![a-z_])blocks[._]\d+[._](self_attn|cross_attn)", joined) or (
+            re.search(r"(?<![a-z_])blocks[._]\d+[._]attn2", joined) and "ffn.net" in joined):
+        return "wan"
     if "img_mod" in joined or "txt_mlp" in joined or "img_mlp" in joined:
         return "qwen-image"
     if "adaLN_modulation" in joined and ("noise_refiner" in joined or "context_refiner" in joined or ".feed_forward." in joined):

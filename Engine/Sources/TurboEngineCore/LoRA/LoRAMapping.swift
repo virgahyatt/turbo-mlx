@@ -33,6 +33,8 @@ public struct LoRAMapping {
         case qwen = "Qwen-Image"
         case ltx = "LTX-2"
         case flux3 = "FLUX 3"
+        /// No rows: Wan's layers are found by the model's own names once `wanRenames` has run.
+        case wan = "Wan 2.2"
         /// No rows: SDXL's layers are found by their aliases (`SDXLLoRANames`).
         case sdxl = "SDXL"
 
@@ -42,7 +44,7 @@ public struct LoRAMapping {
             case .flux2: LoRAMapping.flux2Rows
             case .flux3: LoRAMapping.flux3Rows
             case .qwen: LoRAMapping.qwenRows + LoRAMapping.qwenExtraRows
-            case .ltx, .sdxl: []
+            case .ltx, .sdxl, .wan: []
             }
         }
 
@@ -50,6 +52,7 @@ public struct LoRAMapping {
         var renames: [(String, String)] {
             switch self {
             case .ltx: LoRAMapping.ltxRenames
+            case .wan: LoRAMapping.wanRenames
             case .zImage, .flux2, .flux3, .qwen, .sdxl: []
             }
         }
@@ -65,6 +68,37 @@ public struct LoRAMapping {
         (".linear_2.", ".linear2."),
         (".audio_ff.net.0.proj.", ".audio_ff.proj_in."),
         (".audio_ff.net.2.", ".audio_ff.proj_out."),
+    ]
+
+    /// Wan's LoRA keys (the official `WanModel` names, which lightx2v's and most Wan LoRAs use, or diffusers') → the
+    /// port's module names, as `WanTransformer.keys` renames the checkpoint, in this order (the attention modules,
+    /// then their projections).
+    static let wanRenames: [(String, String)] = [
+        (".condition_embedder.text_embedder.linear_1.", ".text_in."),
+        (".condition_embedder.text_embedder.linear_2.", ".text_out."),
+        (".condition_embedder.time_embedder.linear_1.", ".time_in."),
+        (".condition_embedder.time_embedder.linear_2.", ".time_out."),
+        (".condition_embedder.time_proj.", ".time_proj."),
+        (".text_embedding.0.", ".text_in."),
+        (".text_embedding.2.", ".text_out."),
+        (".time_embedding.0.", ".time_in."),
+        (".time_embedding.2.", ".time_out."),
+        (".time_projection.1.", ".time_proj."),
+        (".head.head.", ".proj_out."),
+        (".ffn.net.0.proj.", ".ffn.fc1."),
+        (".ffn.net.2.", ".ffn.fc2."),
+        (".ffn.0.", ".ffn.fc1."),
+        (".ffn.2.", ".ffn.fc2."),
+        (".self_attn.", ".attn1."),
+        (".cross_attn.", ".attn2."),
+        (".attn1.q.", ".attn1.to_q."),
+        (".attn1.k.", ".attn1.to_k."),
+        (".attn1.v.", ".attn1.to_v."),
+        (".attn1.o.", ".attn1.to_out.0."),
+        (".attn2.q.", ".attn2.to_q."),
+        (".attn2.k.", ".attn2.to_k."),
+        (".attn2.v.", ".attn2.to_v."),
+        (".attn2.o.", ".attn2.to_out.0."),
     ]
 
     /// Qwen-Image's modulation layers, which diffusers names `img_mod.1` and mflux `img_mod_linear`:

@@ -10,6 +10,7 @@ public enum WanError: LocalizedError {
     case frames(Int)
     case size(Int, Int)
     case fps(Double)
+    case sampler(String)
 
     public var errorDescription: String? {
         switch self {
@@ -20,6 +21,7 @@ public enum WanError: LocalizedError {
         case .frames(let n): "Wan 2.2 makes clips of 4k + 1 frames (5 to 121); \(n) is not."
         case .size(let w, let h): "Wan 2.2 takes sides that are multiples of 16, at most 1280 × 704 pixels in all; \(w) × \(h) is not."
         case .fps(let fps): "Wan 2.2 makes clips at 16 frames a second, not \(fps)."
+        case .sampler(let name): "Wan 2.2's samplers are unipc and euler, not \(name)."
         }
     }
 }
@@ -31,8 +33,11 @@ public enum WanError: LocalizedError {
 /// then encoded by the VAE as a whole clip with the other frames black; the transformer's input the noisy latents
 /// next to a mask of the given frames and those latents; 40 UniPC steps on a shift-5 schedule, the high-noise expert
 /// for timesteps ≥ 900 and the low-noise one after, each guided against the negative prompt; the VAE's decode one
-/// latent frame at a time. The experts are read as bf16 and quantized on loading (`quantize`, 8 bits by default); the text encoder stays bf16 and, with Save memory, goes once the prompts are encoded.
-public final class WanVideoModel: VideoFamilyModel {
+/// latent frame at a time. The experts are read as bf16 and quantized on loading (`quantize`, 8 bits by default); the
+/// text encoder stays bf16 and, with Save memory, goes once the prompts are encoded. LoRAs go on the experts: a file
+/// whose name says `high_noise` (or `high-noise`) on the high-noise one, `low_noise` on the low-noise one, any other on
+/// both, as Wan 2.2's LoRAs come (lightx2v's 4-step pair among them).
+public final class WanVideoModel: VideoFamilyModel, LoRAAdaptableSet {
     /// The experts' checkpoint.
     public let folder: URL
     /// The diffusers folder the text encoder, its tokenizer, the VAE and the configs are read from (the experts'
@@ -50,6 +55,10 @@ public final class WanVideoModel: VideoFamilyModel {
     /// umT5's states [1, 512, 4096] (bf16, zeros past the prompt) for each prompt encoded.
     private var textCache: [String: MLXArray] = [:]
     private var cacheOrder: [String] = []
+    /// Each expert's LoRAs, cast to its layers' compute dtype (lightx2v's are float32).
+    public let highNoiseLoRAs = LoRAAdapters(table: .wan, matchesLayerPrecision: true)
+    public let lowNoiseLoRAs = LoRAAdapters(table: .wan, matchesLayerPrecision: true)
+    public private(set) var loraSpecs: [LoRASpec] = []
 
     /// What the support folder must hold.
     public static let supportFiles = ["text_encoder/config.json", "tokenizer/tokenizer.json", "vae/diffusion_pytorch_model.safetensors"]
@@ -122,6 +131,33 @@ public final class WanVideoModel: VideoFamilyModel {
             Memory.clearCache()
         }
         return transformer
+    }
+
+    // MARK: LoRAs
+
+    /// Which experts a LoRA file is for, from its name: (high noise, low noise).
+    static func experts(of spec: LoRASpec) -> (high: Bool, low: Bool) {
+        let name = URL(fileURLWithPath: spec.path).lastPathComponent.lowercased().replacingOccurrences(of: "-", with: "_")
+        let high = name.contains("high_noise") || name.contains("highnoise")
+        let low = name.contains("low_noise") || name.contains("lownoise")
+        return high == low ? (true, true) : (high, low)
+    }
+
+    public func setLoRAs(_ specs: [LoRASpec]) throws -> [String] {
+        let high = specs.filter { Self.experts(of: $0).high }
+        let low = specs.filter { Self.experts(of: $0).low }
+        do {
+            let highLines = try highNoiseLoRAs.set(high, on: highNoise).map { $0 + " (high-noise expert)" }
+            let lowLines = try lowNoiseLoRAs.set(low, on: lowNoise).map { $0 + " (low-noise expert)" }
+            loraSpecs = specs
+            return highLines + lowLines
+        } catch {
+            // A file that does not fit leaves the model without any, on both experts.
+            _ = try? highNoiseLoRAs.set([], on: highNoise)
+            _ = try? lowNoiseLoRAs.set([], on: lowNoise)
+            loraSpecs = []
+            throw error
+        }
     }
 
     func loadTextEncoder() throws -> UMT5Encoder {
@@ -222,6 +258,16 @@ public final class WanVideoModel: VideoFamilyModel {
         guard request.imagePath != nil else { throw WanError.firstFrameRequired }
         // The MP4 is written at the request's rate: anything but the model's 16 fps would play at the wrong speed.
         if let fps = request.fps, fps != WanConfig.fps { throw WanError.fps(fps) }
+        _ = try solver(request)
+    }
+
+    /// The request's sampler: UniPC unless it asks for Euler.
+    static func solver(_ request: FamilyRequest) throws -> WanScheduler.Solver {
+        switch request.sampler?.lowercased() {
+        case nil, "", "unipc": .unipc
+        case "euler": .euler
+        case let other?: throw WanError.sampler(other)
+        }
     }
 
     /// The transformer's conditioning [T, h, w, 20]: the mask of the given frames (the first, and the last with
@@ -283,7 +329,8 @@ public final class WanVideoModel: VideoFamilyModel {
         let (t, h, w) = (condition.dim(0), condition.dim(1), condition.dim(2))
         let rotary = WanRotary(frames: t, rows: h / config.patch.h, columns: w / config.patch.w, headDim: config.headDim)
         var latents = MLXRandom.normal([t, h, w, WanConfig.latentChannels], key: MLXRandom.key(UInt64(truncatingIfNeeded: request.seed)))
-        var scheduler = WanScheduler(steps: request.steps, shift: config.shift, trainTimesteps: config.trainTimesteps)
+        var scheduler = WanScheduler(steps: request.steps, shift: config.shift, trainTimesteps: config.trainTimesteps,
+                                     solver: try Self.solver(request))
         let boundary = Int(config.boundaryRatio * Double(config.trainTimesteps))
 
         phase(.denoising)
