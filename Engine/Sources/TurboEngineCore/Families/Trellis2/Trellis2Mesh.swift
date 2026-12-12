@@ -25,6 +25,11 @@ public struct Trellis2AttributeVoxels {
     public var attributes: [Float]
     public var channels: Int
     public var resolution: Int
+    /// The full-resolution surface: each voxel's dual vertex, in grid units (`coords + dual`). When given, every
+    /// texel is first moved to the nearest of them, as the reference's GPU export projects texels back onto the
+    /// undecimated mesh: decimation sinks the surface a voxel or two in places, and the shell's inner voxels hold
+    /// what lies under it (a leg's skin under trousers).
+    public var surface: [Float]? = nil
 }
 
 public enum Trellis2MeshBuilder {
@@ -73,6 +78,80 @@ public enum Trellis2MeshBuilder {
             }
         }
         return Trellis2TriangleMesh(positions: positions, faces: faces)
+    }
+
+    // MARK: Hidden surfaces
+
+    /// Drops the faces no outside view sees. TRELLIS.2 models what is under clothing (a leg's skin under trousers)
+    /// as a second surface a voxel or two inside; decimation lets it cross the outer one, and it shows through as
+    /// skin-coloured shards. The mesh is depth-rendered orthographically from `views` directions spread over the
+    /// sphere at `side`² pixels; a face is kept when its centre is within `epsilon` (in the box's units) of the
+    /// nearest depth at its pixel in at least one view.
+    public static func removeHidden(_ mesh: Trellis2TriangleMesh, views: Int = 64, side: Int = 1024, epsilon: Float = 0.0015)
+        -> Trellis2TriangleMesh
+    {
+        let count = mesh.faceCount
+        var visible = [UInt8](repeating: 0, count: count)
+        let half: Float = 0.87  // the box's half diagonal: every point projects inside
+        let scale = Float(side) / (2 * half)
+        mesh.positions.withUnsafeBufferPointer { p in
+            mesh.faces.withUnsafeBufferPointer { f in
+                visible.withUnsafeMutableBufferPointer { seen in
+                    DispatchQueue.concurrentPerform(iterations: views) { view in
+                        // Fibonacci directions, and two axes across each.
+                        let y = 1 - 2 * (Float(view) + 0.5) / Float(views)
+                        let r = (1 - y * y).squareRoot()
+                        let phi = Float(view) * Float.pi * (3 - Float(5).squareRoot())
+                        let d = (r * cos(phi), y, r * sin(phi))
+                        let helper: (Float, Float, Float) = abs(d.1) < 0.9 ? (0, 1, 0) : (1, 0, 0)
+                        var u = cross(helper, d)
+                        let ul = (u.0 * u.0 + u.1 * u.1 + u.2 * u.2).squareRoot()
+                        u = (u.0 / ul, u.1 / ul, u.2 / ul)
+                        let v = cross(d, u)
+                        func project(_ i: Int) -> (Float, Float, Float) {
+                            let (x, yy, z) = (p[3 * i], p[3 * i + 1], p[3 * i + 2])
+                            return ((x * u.0 + yy * u.1 + z * u.2 + half) * scale, (x * v.0 + yy * v.1 + z * v.2 + half) * scale,
+                                    x * d.0 + yy * d.1 + z * d.2)
+                        }
+                        var depth = [Float](repeating: .infinity, count: side * side)
+                        for face in 0 ..< count {
+                            let a = project(Int(f[3 * face])), b = project(Int(f[3 * face + 1])), c = project(Int(f[3 * face + 2]))
+                            let x0 = max(0, Int(min(a.0, b.0, c.0).rounded(.up))), x1 = min(side - 1, Int(max(a.0, b.0, c.0).rounded(.down)))
+                            let y0 = max(0, Int(min(a.1, b.1, c.1).rounded(.up))), y1 = min(side - 1, Int(max(a.1, b.1, c.1).rounded(.down)))
+                            guard x0 <= x1, y0 <= y1 else { continue }
+                            let area = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)
+                            guard abs(area) > 1e-12 else { continue }
+                            for py in y0 ... y1 {
+                                for px in x0 ... x1 {
+                                    let (fx, fy) = (Float(px), Float(py))
+                                    let w1 = ((fx - a.0) * (c.1 - a.1) - (c.0 - a.0) * (fy - a.1)) / area
+                                    let w2 = ((b.0 - a.0) * (fy - a.1) - (fx - a.0) * (b.1 - a.1)) / area
+                                    let w0 = 1 - w1 - w2
+                                    guard w0 >= 0, w1 >= 0, w2 >= 0 else { continue }
+                                    let z = w0 * a.2 + w1 * b.2 + w2 * c.2
+                                    if z < depth[py * side + px] { depth[py * side + px] = z }
+                                }
+                            }
+                        }
+                        for face in 0 ..< count {
+                            let a = project(Int(f[3 * face])), b = project(Int(f[3 * face + 1])), c = project(Int(f[3 * face + 2]))
+                            let cx = Int((a.0 + b.0 + c.0) / 3), cy = Int((a.1 + b.1 + c.1) / 3)
+                            guard cx >= 0, cy >= 0, cx < side, cy < side else { continue }
+                            // The nearest depth in the centre's pixel and its neighbours (thin slivers cover none).
+                            var nearest = Float.infinity
+                            for oy in max(0, cy - 1) ... min(side - 1, cy + 1) {
+                                for ox in max(0, cx - 1) ... min(side - 1, cx + 1) { nearest = min(nearest, depth[oy * side + ox]) }
+                            }
+                            if (a.2 + b.2 + c.2) / 3 <= nearest + epsilon { seen[face] = 1 }
+                        }
+                    }
+                }
+            }
+        }
+        var faces = [UInt32]()
+        faces.reserveCapacity(mesh.faces.count)
+        for face in 0 ..< count where visible[face] != 0 { faces += mesh.faces[3 * face ..< 3 * face + 3] }
+        return compacted(Trellis2TriangleMesh(positions: mesh.positions, faces: faces))
     }
 
     // MARK: Decimation and repair
@@ -476,13 +555,35 @@ public enum Trellis2MeshBuilder {
         let c = voxels.channels
         var out = [Float](repeating: 0, count: count * c)
         let res = Float(voxels.resolution)
+        let surface = voxels.surface
+        // Per part: texels with no voxel among their eight, and of those, how many the wider search found.
+        var misses = [Int](repeating: 0, count: 64)
+        let fallback = ProcessInfo.processInfo.environment["TRELLIS2_NO_FALLBACK"] == nil
+        misses.withUnsafeMutableBufferPointer { m in
         out.withUnsafeMutableBufferPointer { o in
             voxels.attributes.withUnsafeBufferPointer { attrs in
                 points.withUnsafeBufferPointer { p in
                     DispatchQueue.concurrentPerform(iterations: 32) { part in
                         var acc = [Float](repeating: 0, count: c)
                         for i in count * part / 32 ..< count * (part + 1) / 32 {
-                            let g = ((p[3 * i] + 0.5) * res, (p[3 * i + 1] + 0.5) * res, (p[3 * i + 2] + 0.5) * res)
+                            var g = ((p[3 * i] + 0.5) * res, (p[3 * i + 1] + 0.5) * res, (p[3 * i + 2] + 0.5) * res)
+                            if let surface {
+                                // The nearest dual vertex among the voxels within two cells.
+                                let cell = (Int32(g.0.rounded(.down)), Int32(g.1.rounded(.down)), Int32(g.2.rounded(.down)))
+                                var best: (Float, Float, Float)? = nil
+                                var bestDistance = Float.infinity
+                                for dx: Int32 in -2 ... 2 {
+                                    for dy: Int32 in -2 ... 2 {
+                                        for dz: Int32 in -2 ... 2 {
+                                            guard let j = table.find(cell.0 + dx, cell.1 + dy, cell.2 + dz) else { continue }
+                                            let q = (surface[3 * Int(j)], surface[3 * Int(j) + 1], surface[3 * Int(j) + 2])
+                                            let d = (q.0 - g.0) * (q.0 - g.0) + (q.1 - g.1) * (q.1 - g.1) + (q.2 - g.2) * (q.2 - g.2)
+                                            if d < bestDistance { bestDistance = d; best = q }
+                                        }
+                                    }
+                                }
+                                if let best { g = best }
+                            }
                             let lo = (Int32((g.0 - 0.5).rounded(.down)), Int32((g.1 - 0.5).rounded(.down)), Int32((g.2 - 0.5).rounded(.down)))
                             for k in 0 ..< c { acc[k] = 0 }
                             var total: Float = 0
@@ -499,12 +600,42 @@ public enum Trellis2MeshBuilder {
                                     }
                                 }
                             }
-                            if total > 1e-12 { for k in 0 ..< c { o[i * c + k] = acc[k] / total } }
+                            if total > 1e-12 {
+                                for k in 0 ..< c { o[i * c + k] = acc[k] / total }
+                                continue
+                            }
+                            m[2 * part] += 1
+                            guard fallback else { continue }
+                            // Decimation moved the surface off the voxels' shell: take the nearest voxel within
+                            // four cells (the reference's GPU path projects back onto the full mesh instead).
+                            let cell = (Int32(g.0.rounded(.down)), Int32(g.1.rounded(.down)), Int32(g.2.rounded(.down)))
+                            var best: (Int32, Float)? = nil
+                            search: for r: Int32 in 1 ... 4 {
+                                for dx in -r ... r {
+                                    for dy in -r ... r {
+                                        for dz in -r ... r where max(abs(dx), abs(dy), abs(dz)) == r {
+                                            guard let j = table.find(cell.0 + dx, cell.1 + dy, cell.2 + dz) else { continue }
+                                            let d = pow(Float(cell.0 + dx) + 0.5 - g.0, 2) + pow(Float(cell.1 + dy) + 0.5 - g.1, 2)
+                                                + pow(Float(cell.2 + dz) + 0.5 - g.2, 2)
+                                            if best == nil || d < best!.1 { best = (j, d) }
+                                        }
+                                    }
+                                }
+                                if best != nil { break search }
+                            }
+                            if let (j, _) = best {
+                                for k in 0 ..< c { o[i * c + k] = attrs[Int(j) * c + k] }
+                                m[2 * part + 1] += 1
+                            }
                         }
                     }
                 }
             }
         }
+        }
+        let missed = stride(from: 0, to: 64, by: 2).reduce(0) { $0 + misses[$1] }
+        let found = stride(from: 1, to: 64, by: 2).reduce(0) { $0 + misses[$1] }
+        Emitter.shared.log("[trellis2] texels off the voxels: \(missed) of \(count) (\(found) filled from the nearest voxel)")
         return out
     }
 

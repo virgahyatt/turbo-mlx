@@ -67,6 +67,15 @@ Through MCP (`image_to_3d`, a server run as a launchd job like the installed one
 135k faces, in 115 s. The server must be able to read the weights' volume: with the cache on an external drive, its
 Python and turbo-engine need Full Disk Access.
 
+Beyond the reference: TRELLIS.2 models what is under clothing (a leg under trousers) as a second surface a voxel
+or two inside the first. Decimating 4M faces to 200k lets it cross the outer one, and it shows through as
+skin-coloured shards (the reference's own GLBs have them, e.g. on the swimmer's shorts). The export now drops the
+faces no outside view sees before decimating (`removeHidden`: 64 orthographic depth renders at 1024², 1.2 s): on a
+shirtless figure in trousers that is half the mesh, the shards are gone, the decimation budget goes to visible
+surface (smoother anatomy, 170k faces kept instead of 115k), and xatlas runs in 11 s instead of 114.
+`TRELLIS2_KEEP_HIDDEN=1` turns it off. Texels that land off the voxels' shell after decimation are first moved to the
+nearest dual vertex of the full mesh, as the reference's GPU export projects them (`TRELLIS2_NO_PROJECTION=1`).
+
 Tools for the export alone: `TRELLIS2_DUMP=<folder>` saves the decoders' output next to a run,
 `turbo-engine trellis2-export <dump> out.glb [faces] [texture]` exports it again; `TRELLIS2_STOP_BEFORE_UV=1` stops
 after the repair, with topology counts logged at each step.

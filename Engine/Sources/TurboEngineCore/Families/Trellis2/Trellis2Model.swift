@@ -471,6 +471,10 @@ public struct Trellis2Decoded {
                                                 resolution: resolution)
         lap("dual grid", mesh)
         log("  " + Trellis2MeshBuilder.topology(mesh))
+        if ProcessInfo.processInfo.environment["TRELLIS2_KEEP_HIDDEN"] == nil {
+            mesh = Trellis2MeshBuilder.removeHidden(mesh)
+            lap("hidden surfaces removed", mesh)
+        }
         mesh = Trellis2MeshBuilder.orient(mesh)
         lap("oriented")
         mesh = Trellis2MeshBuilder.simplify(mesh, target: faces)
@@ -482,7 +486,10 @@ public struct Trellis2Decoded {
         if ProcessInfo.processInfo.environment["TRELLIS2_STOP_BEFORE_UV"] != nil { throw GenerationError.cancelled }
         let unwrapped = try Trellis2MeshBuilder.unwrap(mesh, resolution: textureSize)
         lap("unwrapped (\(unwrapped.positions.count / 3) vertices)")
-        let voxels = Trellis2AttributeVoxels(coords: coords, attributes: attributes, channels: channels, resolution: resolution)
+        var voxels = Trellis2AttributeVoxels(coords: coords, attributes: attributes, channels: channels, resolution: resolution)
+        if ProcessInfo.processInfo.environment["TRELLIS2_NO_PROJECTION"] == nil {
+            voxels.surface = zip(coords, dual).map { Float($0) + $1 }
+        }
         let written = try Trellis2MeshBuilder.writeGLB(unwrapped, voxels: voxels, textureSize: textureSize, to: output)
         lap("baked and written (\(written.bytes) bytes)")
         return written
