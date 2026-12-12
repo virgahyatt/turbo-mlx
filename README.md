@@ -218,7 +218,7 @@ The catalog in `mcp-server/turbo_mlx_mcp/catalog.py` is the app's, with the same
 | `ltx-2.3-q4` / `-q8` | video with sound | 28 / 38 GB | 32 / 64 GB |
 | `ltx-2.5-q4` (gated) | video with sound | 29 GB | 32 GB |
 | `seedvr2-3b` | upscaling | 7.3 GB | 16 GB |
-| `trellis2` (DINOv3 gated) | image to textured 3D mesh | 17.5 GB | 64 GB |
+| `trellis2` (DINOv3 gated) | image to textured 3D mesh | 17.5 GB | 24 GB |
 | `idol` | image to 3D (splats) | 3 GB | 16 GB |
 | `minimax-music3-4bit` / `-8bit` | songs | 9.2 / 14 GB | 16 / 24 GB |
 | `moss-soundeffect` | sound effects | 8.4 GB | 16 GB |

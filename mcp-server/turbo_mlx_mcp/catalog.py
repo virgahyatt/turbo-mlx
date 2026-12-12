@@ -355,7 +355,7 @@ CATALOG: list[Model] = [
               "about 200k faces). No prompt. About 3 minutes. Needs DINOv3 (gated: accept Meta's licence on "
               "Hugging Face and set HF_TOKEN).",
        repo="microsoft/TRELLIS.2-4B", revision="af44b45f2e35a493886929c6d786e563ec68364d",
-       size_gb=17.5, memory_gb=64, license="MIT / DINOv3 License"),
+       size_gb=17.5, memory_gb=24, license="MIT / DINOv3 License"),
     _m(id="minimax-music3-4bit", name="MiniMax-Music3 (4-bit)", family="minimax-music3",
        detail="MiniMax's music model: a description and lyrics become a complete song with vocals, up to 6 minutes.",
        repo="mlx-community/MiniMax-Music3-4bit", revision="c7ea32923b245fe5afc22d740a1936ad2ac590f3",
