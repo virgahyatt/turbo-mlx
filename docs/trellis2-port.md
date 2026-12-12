@@ -58,13 +58,20 @@ keeps.) One call agrees to bfloat16's precision; over 12 steps at guidance 7.5 i
 851 structure voxels against the recording's 848, 3518 against 3516 in the cascade (`coordsOverride` puts the
 recording's in so the comparison goes on). The GLB renders like trellis2-mlx's, same extent to 0.1 %.
 
+The export against the reference's own (trellis2-mlx's `postprocess_cpu` steps run on the port's saved decoding):
+200,000 faces after decimation in both; after Fast Repair 114,130 faces, 57,207 vertices, 2,347 non-manifold edges
+here against 113,832, 56,860 and 2,377 there. How many faces survive the repair depends on the object (fins on
+non-manifold edges are dropped): 110–160k from a 200k budget.
+
+Through MCP (`image_to_3d`, a server run as a launchd job like the installed one): the swimmer photo → a 10.7 MB GLB,
+135k faces, in 115 s. The server must be able to read the weights' volume: with the cache on an external drive, its
+Python and turbo-engine need Full Disk Access.
+
 Tools for the export alone: `TRELLIS2_DUMP=<folder>` saves the decoders' output next to a run,
 `turbo-engine trellis2-export <dump> out.glb [faces] [texture]` exports it again; `TRELLIS2_STOP_BEFORE_UV=1` stops
 after the repair, with topology counts logged at each step.
 
 ## Not done / next
 
-- The repair drops more as fragments than the reference (here 200k → 111–130k faces, the reference 200k → 155k):
-  likely the reference's hole filling and vertex welding before decimating.
 - Save memory loads each network for its step; not measured.
 - xatlas is a third of the time (30–50 s); a coarser chart setting or splitting by component would cut it.

@@ -328,9 +328,28 @@ public enum Trellis2MeshBuilder {
         return Trellis2TriangleMesh(positions: mesh.positions, faces: faces)
     }
 
+    /// `merge_vertices(digits_vertex=7)`: vertices at the same position (to 1e-7) made one.
+    static func weld(_ mesh: Trellis2TriangleMesh) -> Trellis2TriangleMesh {
+        var index: [SIMD3<Int64>: UInt32] = [:]
+        var map = [UInt32](repeating: 0, count: mesh.vertexCount)
+        var positions = [Float]()
+        for v in 0 ..< mesh.vertexCount {
+            let key = SIMD3<Int64>((0 ..< 3).map { Int64((Double(mesh.positions[3 * v + $0]) * 1e7).rounded()) })
+            if let existing = index[key] {
+                map[v] = existing
+            } else {
+                let new = UInt32(positions.count / 3)
+                index[key] = new
+                map[v] = new
+                positions += mesh.positions[3 * v ..< 3 * v + 3]
+            }
+        }
+        return Trellis2TriangleMesh(positions: positions, faces: mesh.faces.map { map[Int($0)] })
+    }
+
     /// The reference's Fast Repair after decimation.
     public static func repair(_ mesh: Trellis2TriangleMesh, minimumComponentFaces: Int = 64) -> Trellis2TriangleMesh {
-        var m = removeDegenerateAndDuplicateFaces(mesh)
+        var m = removeDegenerateAndDuplicateFaces(weld(mesh))
         m = removeSmallComponents(m, minimum: minimumComponentFaces)
         m = orient(m)
         m = fillSmallHoles(m)
