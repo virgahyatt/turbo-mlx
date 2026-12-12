@@ -56,6 +56,13 @@ Sources/TurboEngineCore/      protocol, mflux checkpoint loading, PNG output, th
                               ViT-H+/16, FLUX.2's VAE encoder and its posterior's sample, the
                               denoiser (learned per-token rotation), the octree and Gaussian
                               decoders, the GLB of discs
+  Families/Trellis2/          TRELLIS.2-4B: DINOv3 ViT-L/16 (Idol's, with its plain MLP), the three
+                              flow transformers (rotary 3D positions, shared modulation, guidance with
+                              the x₀ rescale), TRELLIS v1's dense structure decoder, the sparse voxels
+                              (neighbour maps on the CPU, gather-matmul convolutions) and the shape and
+                              texture decoders' subdivisions, the flexible dual grid's mesh, and the GLB
+                              export (meshoptimizer, xatlas: Sources/TurboMesh)
+  ../TurboMesh/               meshoptimizer's simplifier and xatlas (both MIT), C++ behind a C header
   Families/SDXL/              Stable Diffusion XL checkpoints in diffusers' layout (Illustrious, Pony,
                               NoobAI fine-tunes): CLIP's tokenizer from vocab.json and merges.txt, the
                               two CLIP text encoders in float32, the UNet in float16, the VAE in

@@ -18,6 +18,10 @@ import TurboEngineCore
 //   turbo-engine bench-idol <fixture> [--steps N]
 //                                  times the Idol denoiser over a whole guided run on a recording's
 //                                  picture tokens (see BenchIdol.swift)
+//   turbo-engine verify-trellis2 <fixture> <model> --structure DIR --dinov3 DIR --birefnet DIR [--out a.glb]
+//                                  TRELLIS.2 against a recording of trellis2-mlx (see VerifyTrellis2.swift)
+//   turbo-engine trellis2-export <decoded.safetensors> <out.glb> [faces] [texture size]
+//                                  TRELLIS.2's GLB export alone, from a decoding saved with TRELLIS2_DUMP=<folder>
 
 setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
@@ -57,6 +61,10 @@ case "bench":
     exit(Bench.run(arguments: Array(arguments.dropFirst())) ? 0 : 1)
 case "bench-idol":
     exit(BenchIdol.run(arguments: Array(arguments.dropFirst())) ? 0 : 1)
+case "verify-trellis2":
+    exit(VerifyTrellis2.run(arguments: Array(arguments.dropFirst())) ? 0 : 1)
+case "trellis2-export":
+    exit(VerifyTrellis2.export(arguments: Array(arguments.dropFirst())) ? 0 : 1)
 default:
     Emitter.shared.log("usage: turbo-engine [serve | verify <fixture-folder> | verify --all [folder] | verify-tokenizers [corpus.json] | compare <a> <b> | bench [options] | bench-idol <fixture> [--steps N]]")
     exit(2)

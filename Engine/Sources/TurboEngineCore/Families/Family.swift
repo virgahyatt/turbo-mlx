@@ -41,6 +41,9 @@ public struct FamilyRequest {
     /// Idol: the Gaussians to make, and the picture's kind ("synthetic" or "real").
     public var gaussians: Int?
     public var mode: String?
+    /// TRELLIS.2: the most faces the GLB keeps, and its textures' side.
+    public var faces: Int?
+    public var textureSize: Int?
     /// Songs (MiniMax Music 3): the lyrics `prompt` describes the music of, and the longest the song may last, in seconds.
     /// Sound effects (MOSS-SoundEffect): `duration` is the clip's length.
     public var lyrics: String?
@@ -122,7 +125,7 @@ extension PreviewingFamilyModel {
 /// Loads the model a spec names, by family.
 public enum FamilyLoader {
     /// Families this engine implements, as the app names them.
-    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "wan-2.2", "seedvr2", "idol", "minimax-music3", "moss-soundeffect", "sdxl"]
+    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "wan-2.2", "seedvr2", "idol", "trellis2", "minimax-music3", "moss-soundeffect", "sdxl"]
 
     public static func load(_ spec: ModelSpec, loadTokenizer: Bool = true) throws -> FamilyModel {
         let root = URL(fileURLWithPath: spec.path)
@@ -149,6 +152,8 @@ public enum FamilyLoader {
             return try SeedVR2Model(modelPath: root, config: .seedVR2_3B)
         case "idol":
             return try IdolModel(folder: root)
+        case "trellis2":
+            return try Trellis2Model(folder: root, companions: (spec.companionPaths ?? [:]).mapValues { URL(fileURLWithPath: $0) })
         case "minimax-music3":
             return try Music3Model(folder: root, loadTokenizer: loadTokenizer)
         case "moss-soundeffect":

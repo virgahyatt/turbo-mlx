@@ -14,11 +14,14 @@ IMAGE, VIDEO, AUDIO, MODEL3D, TAGGER = "image", "video", "audio", "3d", "tagger"
 
 @dataclass(frozen=True)
 class Companion:
-    """A second checkpoint a family needs (LTX-2.3: Gemma 3 12B as its text encoder)."""
+    """Another checkpoint a family needs (LTX-2.3: Gemma 3 12B as its text encoder; TRELLIS.2: TRELLIS v1's structure
+    decoder, DINOv3 and BiRefNet). `role` names it to the engine: "text_encoder" goes as `text_encoder_path`, any
+    other role in `companion_paths`."""
 
     repo: str
     revision: str
     patterns: tuple[str, ...]
+    role: str = "text_encoder"
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,7 @@ class Model:
     def media(self) -> str:
         if self.is_video:
             return VIDEO
-        if self.family == "idol":
+        if self.family in ("idol", "trellis2"):
             return MODEL3D
         if self.family in ("minimax-music3", "moss-soundeffect"):
             return AUDIO
@@ -75,12 +78,12 @@ class Model:
     @property
     def takes_reference_image(self) -> bool:
         return self.is_video or self.family in (
-            "flux2-klein", "flux3-klein", "qwen-image-edit", "sensenova", "seedvr2", "idol",
+            "flux2-klein", "flux3-klein", "qwen-image-edit", "sensenova", "seedvr2", "idol", "trellis2",
         )
 
     @property
     def requires_reference_image(self) -> bool:
-        return self.family in ("qwen-image-edit", "seedvr2", "idol")
+        return self.family in ("qwen-image-edit", "seedvr2", "idol", "trellis2")
 
     @property
     def takes_loras(self) -> bool:
@@ -104,7 +107,7 @@ class Model:
 
     @property
     def supports_guidance(self) -> bool:
-        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "moss-soundeffect", "sdxl",
+        if self.family in ("ming", "moss-image", "qwen-image", "qwen-image-edit", "idol", "trellis2", "moss-soundeffect", "sdxl",
                            "wan-2.2"):
             return True
         if self.family in ("flux2-klein", "flux3-klein"):
@@ -113,7 +116,7 @@ class Model:
 
     @property
     def supports_negative_prompt(self) -> bool:
-        return self.supports_guidance and self.family not in ("ming", "flux3-klein", "idol")
+        return self.supports_guidance and self.family not in ("ming", "flux3-klein", "idol", "trellis2")
 
     @property
     def supports_half_precision(self) -> bool:
@@ -126,7 +129,7 @@ class Model:
             "ming": 12, "z-image-turbo": 9, "flux2-klein": 50 if self.is_klein_base else 4,
             "flux3-klein": 50 if self.is_klein_base else 16, "moss-image": 50, "qwen-image": 20,
             "qwen-image-edit": 20, "sensenova": 8, "ltx-2": 8, "ltx-2.5": 8, "wan-2.2": 40, "seedvr2": 1, "idol": 50,
-            "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28, "wd-tagger": 1,
+            "trellis2": 12, "minimax-music3": 30, "moss-soundeffect": 100, "sdxl": 28, "wd-tagger": 1,
         }[self.family]
 
     def step_range(self, quality: bool = False) -> tuple[int, int]:
@@ -136,7 +139,7 @@ class Model:
             "ming": (4, 40), "z-image-turbo": (4, 20), "flux2-klein": (10, 60) if self.is_klein_base else (2, 12),
             "flux3-klein": (10, 60) if self.is_klein_base else (4, 32), "moss-image": (10, 60),
             "qwen-image": (10, 50), "qwen-image-edit": (10, 50), "sensenova": (4, 16), "ltx-2": (4, 8),
-            "ltx-2.5": (4, 8), "wan-2.2": (4, 50), "seedvr2": (1, 1), "idol": (10, 100), "minimax-music3": (8, 30),
+            "ltx-2.5": (4, 8), "wan-2.2": (4, 50), "seedvr2": (1, 1), "idol": (10, 100), "trellis2": (4, 50), "minimax-music3": (8, 30),
             "moss-soundeffect": (10, 200), "sdxl": (10, 60), "wd-tagger": (1, 1),
         }[self.family]
 
@@ -147,6 +150,8 @@ class Model:
             return 3.5 if self.is_klein_base else 1.0
         if self.family in ("moss-image", "idol"):
             return 3.0
+        if self.family == "trellis2":
+            return 7.5
         if self.family == "sdxl":
             return 6.0
         if self.family == "wan-2.2":
@@ -208,6 +213,13 @@ class Model:
             return ["config.json", "denoiser.safetensors", "decoder.safetensors", "decoder_gs.safetensors",
                     "birefnet.safetensors", "dinov3/config.json", "dinov3/model.safetensors", "vae/config.json",
                     "vae/model.safetensors", "LICENSE", "NOTICE", "README.md", "dinov3/LICENSE.md"]
+        if f == "trellis2":
+            # The image-to-3D pipeline's networks (the encoders, for training, are left out).
+            return ["pipeline.json", "README.md"] + [
+                f"ckpts/{name}.{ext}" for ext in ("json", "safetensors") for name in (
+                    "ss_flow_img_dit_1_3B_64_bf16", "slat_flow_img2shape_dit_1_3B_512_bf16",
+                    "slat_flow_img2shape_dit_1_3B_1024_bf16", "slat_flow_imgshape2tex_dit_1_3B_512_bf16",
+                    "slat_flow_imgshape2tex_dit_1_3B_1024_bf16", "shape_dec_next_dc_f16c32_fp16", "tex_dec_next_dc_f16c32_fp16")]
         if f == "minimax-music3":
             return ["LICENSE", "README.md", "config.json", "model.safetensors.index.json", "model-*.safetensors",
                     "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"]
@@ -226,7 +238,26 @@ class Model:
         return ["transformer-dev.safetensors"] if self.is_ltx else []
 
     @property
+    def companions(self) -> tuple[Companion, ...]:
+        if self.family == "trellis2":
+            return (
+                # TRELLIS v1's sparse structure decoder, which TRELLIS.2's pipeline.json names.
+                Companion(repo="microsoft/TRELLIS-image-large", revision="25e0d31ffbebe4b5a97464dd851910efc3002d96",
+                          patterns=("ckpts/ss_dec_conv3d_16l8_fp16.json", "ckpts/ss_dec_conv3d_16l8_fp16.safetensors",
+                                    "README.md"), role="structure"),
+                # The picture's encoder (gated: accept Meta's DINOv3 licence on Hugging Face).
+                Companion(repo="facebook/dinov3-vitl16-pretrain-lvd1689m", revision="ea8dc2863c51be0a264bab82070e3e8836b02d51",
+                          patterns=("config.json", "model.safetensors", "LICENSE.md", "README.md"), role="dinov3"),
+                # The cutout (MIT), in place of the reference's RMBG-2.0 (non-commercial, gated): the same network.
+                Companion(repo="ZhengPeng7/BiRefNet", revision="e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+                          patterns=("config.json", "model.safetensors", "README.md"), role="birefnet"),
+            )
+        c = self.companion
+        return (c,) if c else ()
+
+    @property
     def companion(self) -> Companion | None:
+        """The text encoder a family reads beside its own checkpoint (LTX-2.3, Wan 2.2)."""
         if self.family == "wan-2.2":
             # umT5-XXL, its tokenizer, the VAE and the configs from the official diffusers release (its experts are
             # float32, 114 GB, so they come from the fp16 repack instead).
@@ -319,6 +350,12 @@ CATALOG: list[Model] = [
        detail="Sperid Labs' Idol: one picture of one object becomes a 3D object (Gaussian splats) as a GLB. No prompt.",
        repo="ddalcu/Idol-MLX-Serve-8bit", revision="12fbe4b06ef7cc377100b8f60238a6824546cacc",
        size_gb=3.0, memory_gb=16, license="Apache 2.0 / DINOv3 License"),
+    _m(id="trellis2", name="TRELLIS.2 4B", family="trellis2",
+       detail="Microsoft's TRELLIS.2: one picture of one object becomes a textured 3D mesh (GLB with PBR textures, "
+              "about 200k faces). No prompt. About 3 minutes. Needs DINOv3 (gated: accept Meta's licence on "
+              "Hugging Face and set HF_TOKEN).",
+       repo="microsoft/TRELLIS.2-4B", revision="af44b45f2e35a493886929c6d786e563ec68364d",
+       size_gb=17.5, memory_gb=64, license="MIT / DINOv3 License"),
     _m(id="minimax-music3-4bit", name="MiniMax-Music3 (4-bit)", family="minimax-music3",
        detail="MiniMax's music model: a description and lyrics become a complete song with vocals, up to 6 minutes.",
        repo="mlx-community/MiniMax-Music3-4bit", revision="c7ea32923b245fe5afc22d740a1936ad2ac590f3",

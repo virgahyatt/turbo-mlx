@@ -11,11 +11,13 @@ public enum MeshPhase {
     case saving
 }
 
-/// One object made: the discs written to the GLB and the Gaussians they came from.
+/// One object made: Idol's discs written to the GLB and the Gaussians they came from, or a mesh's faces and vertices.
 public struct GeneratedMesh {
     public let discs: Int
     public let gaussians: Int
     public let bytes: Int
+    public var faces: Int? = nil
+    public var vertices: Int? = nil
 }
 
 /// A family that makes a 3D object from a picture (Idol): it writes the GLB itself, at `output`.

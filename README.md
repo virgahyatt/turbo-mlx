@@ -107,7 +107,7 @@ cd mcp-server && uv run python tests/smoke_client.py http://192.168.1.20:8765/mc
 | `generate_song` | MiniMax-Music3: description + lyrics (or instrumental) to a song up to 6 minutes. WAV URL. |
 | `generate_sound_effect` | MOSS-SoundEffect: up to 30 s of sound from a description. WAV URL. |
 | `upscale_image` | SeedVR2 3B: enlarge a picture 2-4x. |
-| `image_to_3d` | Idol: one picture of an object to a Gaussian-splat GLB. |
+| `image_to_3d` | One picture of an object to a GLB: a textured mesh with TRELLIS.2, or Gaussian splats with Idol. |
 | `list_loras` | The LoRA files on the server: name, size, what each was trained for, its most frequent training tags (usually its trigger words). |
 | `download_lora` | Fetch a LoRA from a Hugging Face, Civitai or other https link onto the server. |
 | `delete_lora` | Remove a LoRA file. |
@@ -218,7 +218,8 @@ The catalog in `mcp-server/turbo_mlx_mcp/catalog.py` is the app's, with the same
 | `ltx-2.3-q4` / `-q8` | video with sound | 28 / 38 GB | 32 / 64 GB |
 | `ltx-2.5-q4` (gated) | video with sound | 29 GB | 32 GB |
 | `seedvr2-3b` | upscaling | 7.3 GB | 16 GB |
-| `idol` | image to 3D | 3 GB | 16 GB |
+| `trellis2` (DINOv3 gated) | image to textured 3D mesh | 17.5 GB | 64 GB |
+| `idol` | image to 3D (splats) | 3 GB | 16 GB |
 | `minimax-music3-4bit` / `-8bit` | songs | 9.2 / 14 GB | 16 / 24 GB |
 | `moss-soundeffect` | sound effects | 8.4 GB | 16 GB |
 

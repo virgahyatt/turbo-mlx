@@ -240,8 +240,11 @@ def _model_spec(m: catalog.Model) -> dict[str, Any]:
         "family": m.family, "path": str(models.model_path(m)), "name": m.repo,
         "variant": m.variant or "", "low_ram": _low_memory(),
     }
-    if m.companion:
-        spec["text_encoder_path"] = str(models.companion_path(m))
+    for c in m.companions:
+        if c.role == "text_encoder":
+            spec["text_encoder_path"] = str(models.companion_path(m, c))
+        else:
+            spec.setdefault("companion_paths", {})[c.role] = str(models.companion_path(m, c))
     if m.quantize:
         spec["quantize"] = m.quantize
     return spec
@@ -340,7 +343,8 @@ def _job_result(job: Job, details: bool = False, include_image: bool = False) ->
         info["seed"] = r.get("seed", job.params.get("seed"))
         info["url"] = _file_url(r["path"])
         info["file"] = Path(r["path"]).name
-        for key in ("width", "height", "size", "frames", "duration", "sample_rate", "gaussians", "seconds", "peak_memory"):
+        for key in ("width", "height", "size", "frames", "duration", "sample_rate", "gaussians", "faces", "vertices", "seconds",
+                    "peak_memory"):
             if key in r:
                 info[key] = r[key]
         if r.get("poster"):
@@ -765,20 +769,39 @@ async def upscale_image(
 async def image_to_3d(
     image: ImageRef,
     ctx: Context,
-    kind: Annotated[Literal["synthetic", "real"], Field(description="synthetic: a render or generated picture cropped "
-                                                                    "tight; real: a photo.")] = "synthetic",
-    gaussians: Annotated[int, Field(ge=32768, le=1048576, description="Detail; a multiple of 32.")] = 262144,
-    steps: Annotated[int, Field(ge=10, le=100)] = 50,
-    guidance: Annotated[float, Field(ge=1, le=10)] = 3.0,
+    model: Annotated[Literal["trellis2", "idol"] | None, Field(
+        description="trellis2: a textured mesh (PBR textures, ~200k faces), about 3 minutes; idol: Gaussian splats "
+                    "drawn as discs, faster. Default: trellis2 when downloaded, else idol.")] = None,
+    kind: Annotated[Literal["synthetic", "real"], Field(description="Idol only. synthetic: a render or generated "
+                                                                    "picture cropped tight; real: a photo.")] = "synthetic",
+    gaussians: Annotated[int, Field(ge=32768, le=1048576, description="Idol only: detail; a multiple of 32.")] = 262144,
+    resolution: Annotated[Literal["512", "1024", "1024_cascade", "1536_cascade"], Field(
+        description="TRELLIS.2 only: the voxel resolution. 1024_cascade (default) is the reference's; 512 is "
+                    "faster and coarser.")] = "1024_cascade",
+    faces: Annotated[int, Field(ge=10000, le=2000000, description="TRELLIS.2 only: the most faces the GLB keeps.")] = 200000,
+    texture_size: Annotated[Literal[1024, 2048, 4096], Field(description="TRELLIS.2 only: the textures' side.")] = 2048,
+    steps: Annotated[int | None, Field(ge=4, le=100, description="Default 12 (TRELLIS.2, 4-50) or 50 (Idol, 10-100).")] = None,
+    guidance: Annotated[float | None, Field(ge=1, le=10, description="Default 7.5 (TRELLIS.2) or 3 (Idol).")] = None,
     seed: SeedArg = None,
     wait_seconds: WaitArg = None,
 ) -> CallToolResult:
-    """Turns one picture of one object into a 3D Gaussian-splat object (GLB) with Idol; returns its link."""
+    """Turns one picture of one object into a 3D object (GLB): a textured mesh with TRELLIS.2, or Gaussian splats
+    with Idol; returns its link. The object is cut out of its background automatically (or by the picture's alpha)."""
     try:
-        m = catalog.find("idol")
+        if model is None:
+            model = "trellis2" if models.is_installed(catalog.find("trellis2")) else "idol"
+        m = catalog.find(model)
         _require_installed(m)
-        params = {"image": _input_image(image), "mode": kind, "num_gaussians": gaussians - gaussians % 32,
-                  "steps": steps, "guidance": guidance, "seed": seed}
+        lo, hi = m.step_range()
+        steps = steps if steps is not None else m.default_steps()
+        if not lo <= steps <= hi:
+            raise ValueError(f"{m.name} takes {lo} to {hi} steps")
+        params: dict[str, Any] = {"image": _input_image(image), "steps": steps, "seed": seed,
+                                  "guidance": guidance if guidance is not None else m.default_guidance()}
+        if m.family == "trellis2":
+            params.update({"mode": resolution, "faces": faces, "texture_size": texture_size})
+        else:
+            params.update({"mode": kind, "num_gaussians": gaussians - gaussians % 32})
     except (ValueError, KeyError, OSError) as e:
         return _error(str(e))
     return await _run(_submit(m, "3d", params), ctx, wait_seconds)

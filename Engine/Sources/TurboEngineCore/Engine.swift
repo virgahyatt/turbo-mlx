@@ -111,6 +111,7 @@ public final class Engine {
             }
             // A 3D object's settings are refused before anything loads.
             if spec.family == "idol" { try IdolError.validate(Self.meshRequest(params)) }
+            if spec.family == "trellis2" { try Trellis2Model.validate(Self.meshRequest(params)) }
             // So are a song's and a sound effect's.
             if spec.family == "minimax-music3" { try Music3Error.validate(Self.audioRequest(params)) }
             if spec.family == "moss-soundeffect" { try MossSoundEffectError.validate(Self.audioRequest(params)) }
@@ -336,12 +337,12 @@ public final class Engine {
         ])
     }
 
-    /// A 3D object (Idol): the family writes the GLB itself. Phases segmenting, encoding, denoising (with its total),
-    /// decoding, saving; `done` gives the GLB's path, the discs written as `gaussians`, the time of each phase, and no
-    /// poster or size (the app draws its own still).
+    /// A 3D object (Idol, TRELLIS.2): the family writes the GLB itself. Phases segmenting, encoding, denoising (with its
+    /// total), decoding, saving; `done` gives the GLB's path, Idol's discs as `gaussians` or TRELLIS.2's `faces` and
+    /// `vertices`, the time of each phase, and no poster or size (the app draws its own still).
     private func generateMesh(_ model: MeshFamilyModel, id: String, spec: ModelSpec, params: GenerationParams, started: Date) throws {
         let request = Self.meshRequest(params)
-        try IdolError.validate(request)
+        if spec.family == "idol" { try IdolError.validate(request) }
         var spans: [String: Double] = [:]
         if let load = marks["load"] { spans["load"] = load }
         var current: (name: String, since: Date)?
@@ -375,17 +376,24 @@ public final class Engine {
         )
         enter(nil)
         let timings = spans.mapValues { ($0 * 100).rounded() / 100 }
+        let summary = mesh.faces.map { "\($0) faces, \(mesh.vertices ?? 0) vertices" } ?? "\(mesh.discs) discs of \(mesh.gaussians) Gaussians"
         emitter.log("[turbo] " + timings.map { "\($0.key) \(String(format: "%.1f", $0.value))s" }.sorted().joined(separator: " · ")
-                    + " · \(mesh.discs) discs of \(mesh.gaussians) Gaussians")
-        emitter.emit("done", [
+                    + " · \(summary)")
+        var done: [String: Any] = [
             "id": id,
             "path": params.output,
             "seed": params.seed,
-            "gaussians": mesh.discs,
             "seconds": (Date().timeIntervalSince(started) * 100).rounded() / 100,
             "peak_memory": Memory.peakMemory,
             "timings": timings,
-        ])
+        ]
+        if let faces = mesh.faces {
+            done["faces"] = faces
+            done["vertices"] = mesh.vertices ?? 0
+        } else {
+            done["gaussians"] = mesh.discs
+        }
+        emitter.emit("done", done)
     }
 
     /// A 3D object's request: the picture, the steps, guidance and seed, the Gaussians and the mode (the prompt, the size
@@ -397,6 +405,8 @@ public final class Engine {
         )
         request.gaussians = params.numGaussians
         request.mode = params.mode
+        request.faces = params.faces
+        request.textureSize = params.textureSize
         return request
     }
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from huggingface_hub import HfApi, constants
 from huggingface_hub.utils import filter_repo_objects
 
-from .catalog import Model
+from .catalog import Companion, Model
 
 log = logging.getLogger("turbo-mlx-mcp.models")
 
@@ -53,8 +53,8 @@ def model_path(model: Model) -> Path | None:
     return folder if _has_files(folder, model.download_patterns) else None
 
 
-def companion_path(model: Model) -> Path | None:
-    c = model.companion
+def companion_path(model: Model, companion: Companion | None = None) -> Path | None:
+    c = companion or model.companion
     if c is None:
         return None
     folder = _snapshot_dir(c.repo, c.revision)
@@ -63,7 +63,7 @@ def companion_path(model: Model) -> Path | None:
 
 def is_installed(model: Model, quality: bool = False) -> bool:
     path = model_path(model)
-    if path is None or (model.companion and companion_path(model) is None):
+    if path is None or any(companion_path(model, c) is None for c in model.companions):
         return False
     return not quality or all((path / f).exists() for f in model.quality_files)
 
@@ -166,7 +166,7 @@ class Downloader:
         if current and current.status == "running":
             return current
         d = Download(model_id=model.id, started=time.time(),
-                     repos=[model.repo] + ([model.companion.repo] if model.companion else []))
+                     repos=[model.repo] + [c.repo for c in model.companions])
         self.downloads[model.id] = d
         asyncio.create_task(self._run(d, model, include_quality))
         return d
@@ -209,7 +209,7 @@ class Downloader:
     async def _run(self, d: Download, model: Model, include_quality: bool) -> None:
         patterns = model.download_patterns + (model.quality_files if include_quality else [])
         jobs = [(model.repo, model.revision, patterns)]
-        if c := model.companion:
+        for c in model.companions:
             jobs.append((c.repo, c.revision, list(c.patterns)))
         d.jobs = jobs
         try:

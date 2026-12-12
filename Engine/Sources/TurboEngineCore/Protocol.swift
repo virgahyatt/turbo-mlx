@@ -23,6 +23,8 @@ public struct ModelSpec: Decodable, Equatable {
     /// The bits an unquantized checkpoint is quantized to on loading (FLUX 3: BFL's repository is
     /// bf16); nil, as it is stored.
     public let quantize: Int?
+    /// Further checkpoints a family reads, by role (TRELLIS.2: "structure", "dinov3", "birefnet"; no underscores, as the wire's snake case would turn them).
+    public let companionPaths: [String: String]?
 
     /// What identifies a loaded model: the same triple `turbo_worker.py` keys its cache by, and
     /// the bits it is quantized to on loading.
@@ -75,6 +77,10 @@ public struct GenerationParams: Decodable {
     /// "synthetic" (a render or a generated picture, cropped tight) or "real" (a photo, cropped looser).
     public let numGaussians: Int?
     public let mode: String?
+    /// TRELLIS.2: the GLB's face budget and its textures' side (`mode` is then its pipeline: "512", "1024",
+    /// "1024_cascade" or "1536_cascade").
+    public let faces: Int?
+    public let textureSize: Int?
     /// Songs (MiniMax Music 3): the lyrics, with section tags such as "[verse]" on lines of their own ("[instrumental]"
     /// for none), and the longest the song may last in seconds (up to 360; the model may end it sooner). `prompt` is the
     /// description of the music, `steps` the flow's steps (1 to 30). Sound effects (MOSS-SoundEffect): no lyrics, and

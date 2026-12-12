@@ -572,6 +572,8 @@ public final class IdolMatte: Module {
         var tensors: [String: MLXArray] = [:]
         for (key, value) in try loadArrays(url: url) {
             if key.hasSuffix("relative_position_index") || key.hasSuffix("num_batches_tracked") { continue }
+            // The multi-scale supervision heads some releases keep (RMBG-2.0, ZhengPeng7/BiRefNet): training only.
+            if key.contains("conv_ms_spvn") || key.contains("gdt_convs_pred") { continue }
             var value = value.asType(.float32)
             if value.ndim == 4 { value = value.transposed(0, 2, 3, 1) }
             tensors[renamed(key)] = value

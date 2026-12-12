@@ -15,9 +15,15 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift", from: "0.32.3"),
     ],
     targets: [
+        // meshoptimizer's simplifier and xatlas (both MIT), for TRELLIS.2's GLB: C++ behind a C header.
+        .target(
+            name: "TurboMesh",
+            path: "Sources/TurboMesh"
+        ),
         .target(
             name: "TurboEngineCore",
             dependencies: [
+                "TurboMesh",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "MLXOptimizers", package: "mlx-swift"),
@@ -31,5 +37,6 @@ let package = Package(
             dependencies: ["TurboEngineCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

@@ -19,6 +19,8 @@ public struct IdolDINOv3Config: Equatable, Sendable {
     public var queryBias = true
     public var keyBias = false
     public var valueBias = true
+    /// ViT-H+ gates its MLP (SiLU); ViT-L (TRELLIS.2's) has a plain one with GELU.
+    public var gatedMLP = true
 
     static func read(folder: URL) throws -> IdolDINOv3Config {
         let url = folder.appending(path: "config.json")
@@ -26,9 +28,10 @@ public struct IdolDINOv3Config: Equatable, Sendable {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { throw IdolConfig.ConfigError.unreadable(url) }
         func int(_ key: String) -> Int? { (json[key] as? NSNumber)?.intValue }
-        if (json["use_gated_mlp"] as? Bool) == false { throw IdolConfig.ConfigError.unsupported("DINOv3 without its gated MLP") }
-        if let act = json["hidden_act"] as? String, act != "silu" { throw IdolConfig.ConfigError.unsupported("DINOv3 with \(act)") }
         var config = IdolDINOv3Config()
+        config.gatedMLP = json["use_gated_mlp"] as? Bool ?? true
+        let act = json["hidden_act"] as? String ?? (config.gatedMLP ? "silu" : "gelu")
+        if act != (config.gatedMLP ? "silu" : "gelu") { throw IdolConfig.ConfigError.unsupported("DINOv3 with \(act)") }
         config.hiddenSize = int("hidden_size") ?? config.hiddenSize
         config.layers = int("num_hidden_layers") ?? config.layers
         config.heads = int("num_attention_heads") ?? config.heads
@@ -105,18 +108,21 @@ final class IdolDINOv3Attention: Module {
 }
 
 final class IdolDINOv3MLP: Module {
-    @ModuleInfo(key: "gate_proj") var gateProj: Linear
+    @ModuleInfo(key: "gate_proj") var gateProj: Linear?
     @ModuleInfo(key: "up_proj") var upProj: Linear
     @ModuleInfo(key: "down_proj") var downProj: Linear
 
     init(_ config: IdolDINOv3Config) {
-        _gateProj.wrappedValue = Linear(config.hiddenSize, config.intermediateSize)
+        _gateProj.wrappedValue = config.gatedMLP ? Linear(config.hiddenSize, config.intermediateSize) : nil
         _upProj.wrappedValue = Linear(config.hiddenSize, config.intermediateSize)
         _downProj.wrappedValue = Linear(config.intermediateSize, config.hiddenSize)
         super.init()
     }
 
-    func callAsFunction(_ x: MLXArray) -> MLXArray { downProj(silu(gateProj(x)) * upProj(x)) }
+    func callAsFunction(_ x: MLXArray) -> MLXArray {
+        guard let gateProj else { return downProj(gelu(upProj(x))) }
+        return downProj(silu(gateProj(x)) * upProj(x))
+    }
 }
 
 final class IdolLayerScale: Module {
@@ -180,11 +186,11 @@ public final class IdolDINOv3: Module {
 
     /// The pack's `dinov3/`: its blocks under `layer.N` become `model.layer.N`, the patch embedding is turned
     /// channels-last, and everything is held in bfloat16, as the reference loads it.
-    public static func load(folder: URL) throws -> IdolDINOv3 {
+    public static func load(folder: URL, dtype: DType = .bfloat16) throws -> IdolDINOv3 {
         let model = IdolDINOv3(try IdolDINOv3Config.read(folder: folder))
         var tensors: [String: MLXArray] = [:]
         for (key, value) in try loadArrays(url: folder.appending(path: "model.safetensors")) {
-            var value = value.asType(.bfloat16)
+            var value = value.asType(dtype)
             if key == "embeddings.patch_embeddings.weight" { value = value.transposed(0, 2, 3, 1) }
             tensors[key.hasPrefix("layer.") ? "model.\(key)" : key] = value
         }
@@ -230,6 +236,18 @@ public final class IdolDINOv3: Module {
         let hidden = norm(h)
         inspect?("hidden", hidden)
         return MLXFast.layerNorm(hidden.asType(.float32), weight: nil, bias: nil, eps: 1e-5)
+    }
+
+    /// TRELLIS.2's `DinoV3FeatureExtractor`: the last layer's tokens (CLS, registers, patches), without the model's
+    /// own final norm, through a non-affine LayerNorm. `pixels` [1, S, S, 3] in [0, 1]; computed in the weights' type.
+    public func trellisTokens(_ pixels: MLXArray) -> MLXArray {
+        let dtype = embeddings.clsToken.dtype
+        let mean = MLXArray(Self.mean), std = MLXArray(Self.std)
+        var h = embeddings(((pixels.asType(.float32) - mean) / std).asType(dtype))
+        let (cos, sin) = rope(rows: pixels.dim(1) / config.patchSize, columns: pixels.dim(2) / config.patchSize)
+        let (c, s) = (cos.asType(dtype), sin.asType(dtype))
+        for layer in model.layers { h = layer(h, cos: c, sin: s) }
+        return MLXFast.layerNorm(h.asType(.float32), weight: nil, bias: nil, eps: 1e-5)
     }
 }
 
